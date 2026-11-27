@@ -50,6 +50,85 @@ final class CheckCommandTest extends Base
         ]);
     }
 
+    /** @dataProvider elevatedRoles */
+    public function testElevatedKeyPrintsServicesAndWarning(string $role): void
+    {
+        $transport = new FakeTransport();
+        $transport->replies['/api/user.get'] = ['role' => $role];
+
+        $this->assertCommand($transport, (string) $this->connection, 0, [
+            'status: warn_owner_key',
+            'version: 0.31.4',
+            'role: '.$role,
+            'Web / Production / application Whoami (app-1)',
+            'Web / Production / compose Workers (compose-1)',
+            'warning: the key belongs to an owner or admin; use a dedicated member user',
+        ]);
+    }
+
+    public static function elevatedRoles(): array
+    {
+        return [['owner'], ['admin']];
+    }
+
+    public function testCheckMakesExactlyThreeDokployRequests(): void
+    {
+        $transport = new FakeTransport();
+        $transport->replies['/api/user.get'] = ['role' => 'member'];
+        $this->runCommand($transport, (string) $this->connection);
+
+        $this->assertSame([
+            ['GET', '/api/settings.getDokployVersion', []],
+            ['GET', '/api/user.get', []],
+            ['GET', '/api/project.all', []],
+        ], $transport->requests);
+    }
+
+    public function testCheckReadsTheKeyOnce(): void
+    {
+        $source = $this->container['deployKeySource'] = new class(self::KEY) {
+            public array $reads = [];
+
+            public function __construct(#[\SensitiveParameter] private string $key)
+            {
+            }
+
+            public function key(string $ref, string $jobRef): string
+            {
+                $this->reads[] = [$ref, $jobRef];
+
+                return $this->key;
+            }
+        };
+        $transport = new FakeTransport();
+        $transport->replies['/api/user.get'] = ['role' => 'member'];
+        $this->runCommand($transport, (string) $this->connection);
+
+        $this->assertSame([['vault://42/api-key', 'deploy:check']], $source->reads);
+    }
+
+    public function testCheckRedactsTheKeyFromServiceNames(): void
+    {
+        $transport = new FakeTransport();
+        $transport->replies['/api/user.get'] = ['role' => 'member'];
+        $transport->replies['/api/project.all'] = [[
+            'projectId' => 'project-1',
+            'name' => 'Web',
+            'applications' => [[
+                'applicationId' => 'app-1',
+                'name' => self::KEY,
+                'environmentName' => 'Production',
+            ]],
+        ]];
+
+        $this->assertCommand($transport, (string) $this->connection, 0, [
+            'status: ok',
+            'version: 0.31.4',
+            'role: member',
+            'Web / Production / application [redacted] (app-1)',
+        ]);
+    }
+
     public function testFailedCheckPrintsOnlyStatusEvenWithAnErrorDetail(): void
     {
         $transport = new class implements Transport {
@@ -86,14 +165,20 @@ final class CheckCommandTest extends Base
 
     private function assertCommand(Transport $transport, string $id, int $exitCode, array $lines): void
     {
-        $this->container['deployBackends'] = new BackendRegistry($transport);
-        $tester = new CommandTester($this->container['cli']->find('deploy:check'));
-
-        $actualExitCode = $tester->execute(['connection_id' => $id]);
+        $tester = $this->runCommand($transport, $id);
         $display = $tester->getDisplay(true);
 
         $this->assertFalse(str_contains($display, self::KEY), 'The Dokploy key appeared in CLI output');
-        $this->assertSame($exitCode, $actualExitCode);
+        $this->assertSame($exitCode, $tester->getStatusCode());
         $this->assertSame(implode("\n", $lines)."\n", $display);
+    }
+
+    private function runCommand(Transport $transport, string $id): CommandTester
+    {
+        $this->container['deployBackends'] = new BackendRegistry($transport);
+        $tester = new CommandTester($this->container['cli']->find('deploy:check'));
+        $tester->execute(['connection_id' => $id]);
+
+        return $tester;
     }
 }

@@ -5,6 +5,7 @@ namespace Kanboard\Plugin\Deploy\Model;
 use InvalidArgumentException;
 use Kanboard\Plugin\Deploy\Backend\BackendException;
 use Kanboard\Plugin\Deploy\Backend\CheckResult;
+use Kanboard\Plugin\Deploy\Backend\Tree;
 use Pimple\Container;
 use Throwable;
 
@@ -16,8 +17,8 @@ final class ConnectionChecker
     {
     }
 
-    /** @return array{status: string, result: ?CheckResult} */
-    public function check(int $id): array
+    /** @return array{status: string, result: ?CheckResult, tree?: ?Tree} */
+    public function check(int $id, bool $includeTree = false): array
     {
         $connections = $this->container['deployConnections'];
         $connection = $connections->getById($id);
@@ -26,6 +27,7 @@ final class ConnectionChecker
         }
 
         $result = null;
+        $tree = null;
         try {
             $key = $this->container['deployKeySource']->key($connection['vault_ref'], 'deploy:check');
             $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
@@ -33,13 +35,16 @@ final class ConnectionChecker
             if (strlen($checked->version ?? '') > 64) {
                 throw new BackendException('bad_response');
             }
-            $result = $checked;
             $status = match (true) {
-                $result->version === null => 'version_unknown',
-                version_compare($result->version, self::MINIMUM_VERSION, '<') => 'version_too_old',
-                in_array($result->role, ['owner', 'admin'], true) => 'warn_owner_key',
+                $checked->version === null => 'version_unknown',
+                version_compare($checked->version, self::MINIMUM_VERSION, '<') => 'version_too_old',
+                in_array($checked->role, ['owner', 'admin'], true) => 'warn_owner_key',
                 default => 'ok',
             };
+            if ($includeTree && in_array($status, ['ok', 'warn_owner_key'], true)) {
+                $tree = self::redactTree($backend->tree(), $key);
+            }
+            $result = $checked;
         } catch (KeyUnavailable) {
             $status = 'key_unavailable';
         } catch (BackendException $e) {
@@ -54,6 +59,25 @@ final class ConnectionChecker
 
         $connections->recordCheck($id, $status, $result);
 
-        return ['status' => $status, 'result' => $result];
+        $outcome = ['status' => $status, 'result' => $result];
+        if ($includeTree) {
+            $outcome['tree'] = $tree;
+        }
+
+        return $outcome;
+    }
+
+    private static function redactTree(Tree $tree, #[\SensitiveParameter] string $key): Tree
+    {
+        $entries = $tree->entries;
+        foreach ($entries as &$entry) {
+            foreach ($entry as $field => $value) {
+                if ($value !== null) {
+                    $entry[$field] = str_replace($key, '[redacted]', $value);
+                }
+            }
+        }
+
+        return new Tree($entries);
     }
 }

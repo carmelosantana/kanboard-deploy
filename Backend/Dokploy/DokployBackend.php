@@ -11,6 +11,8 @@ use Kanboard\Plugin\Deploy\Backend\Tree;
 
 final class DokployBackend implements BackendInterface
 {
+    private ?array $projects = null;
+
     public function __construct(private readonly DokployClient $client)
     {
     }
@@ -96,12 +98,16 @@ final class DokployBackend implements BackendInterface
 
     private function projects(): array
     {
+        if ($this->projects !== null) {
+            return $this->projects;
+        }
+
         $projects = self::responseList($this->client->get('project.all'));
         foreach ($projects as $project) {
             self::requiredString($project, 'projectId');
         }
 
-        return $projects;
+        return $this->projects = $projects;
     }
 
     private function appendServices(array &$entries, array $fields, array $scope): void
