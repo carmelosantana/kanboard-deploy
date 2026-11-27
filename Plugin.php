@@ -6,6 +6,7 @@ use Kanboard\Core\Plugin\Base;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\ConnectionModel;
 use Kanboard\Plugin\Deploy\Model\KeySource;
+use Kanboard\Plugin\Deploy\Model\TargetModel;
 
 class Plugin extends Base
 {
@@ -22,6 +23,9 @@ class Plugin extends Base
         }
         if (! isset($this->container['deployConnections'])) {
             $this->container['deployConnections'] = static fn ($container): ConnectionModel => new ConnectionModel($container);
+        }
+        if (! isset($this->container['deployTargets'])) {
+            $this->container['deployTargets'] = static fn ($container): TargetModel => new TargetModel($container);
         }
     }
 

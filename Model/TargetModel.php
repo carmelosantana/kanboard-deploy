@@ -1,0 +1,97 @@
+<?php
+
+namespace Kanboard\Plugin\Deploy\Model;
+
+use DomainException;
+use InvalidArgumentException;
+use Kanboard\Core\Security\Role;
+use Pimple\Container;
+
+final class TargetModel
+{
+    private const TABLE = 'deploy_targets';
+    private const SHARES = 'deploy_connection_projects';
+
+    public function __construct(private readonly Container $container)
+    {
+    }
+
+    public function add(
+        int $projectId,
+        int $connectionId,
+        string $serviceKind,
+        string $serviceId,
+        string $environmentId,
+        string $label,
+        int $actorId,
+    ): int {
+        $db = $this->container['db'];
+        $connection = $db->table('deploy_connections')
+            ->columns('deploy_connections.*')
+            ->join(self::SHARES, 'connection_id', 'id')
+            ->eq(self::SHARES.'.project_id', $projectId)
+            ->eq('deploy_connections.id', $connectionId)
+            ->findOne();
+        if ($connection === null) {
+            throw new DomainException('connection_not_shared');
+        }
+        if ($label === '' || !mb_check_encoding($label, 'UTF-8') || mb_strlen($label, 'UTF-8') > 100) {
+            throw new InvalidArgumentException('Invalid target label');
+        }
+
+        $key = $this->container['deployKeySource']->key($connection['vault_ref'], 'deploy:check');
+        $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
+        foreach ($backend->tree()->entries as $service) {
+            if (
+                $service['service_kind'] !== $serviceKind
+                || $service['service_id'] !== $serviceId
+                || $service['environment_id'] !== $environmentId
+            ) {
+                continue;
+            }
+
+            // The share may be revoked during the backend lookup.
+            $insert = $db->execute(
+                'INSERT INTO '.self::TABLE.'
+                    (project_id, connection_id, service_kind, service_id, environment_id,
+                     remote_project_id, label, protected, created_by, created_at)
+                 SELECT project_id, connection_id, ?, ?, ?, ?, ?, 0, ?, ?
+                 FROM '.self::SHARES.' WHERE project_id = ? AND connection_id = ?',
+                [
+                    $serviceKind, $serviceId, $environmentId, $service['remote_project_id'], $label,
+                    $actorId, ($this->container['deployClock'])(), $projectId, $connectionId,
+                ],
+            );
+            if ($insert === false) {
+                throw new DomainException('target_exists');
+            }
+            if ($insert->rowCount() === 0) {
+                throw new DomainException('connection_not_shared');
+            }
+
+            return $db->getLastId();
+        }
+
+        throw new DomainException('service_not_found');
+    }
+
+    public function setProtected(int $targetId, bool $protected, int $actorId): void
+    {
+        $actor = $this->container['userModel']->getById($actorId);
+        if (($actor['role'] ?? null) !== Role::APP_ADMIN) {
+            throw new DomainException('admin_only');
+        }
+
+        $this->container['db']->table(self::TABLE)->eq('id', $targetId)->update(['protected' => (int) $protected]);
+    }
+
+    public function forProject(int $projectId): array
+    {
+        return $this->container['db']->table(self::TABLE)->eq('project_id', $projectId)->findAll();
+    }
+
+    public function remove(int $targetId): void
+    {
+        $this->container['db']->table(self::TABLE)->eq('id', $targetId)->remove();
+    }
+}
