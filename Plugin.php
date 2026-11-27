@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Deploy;
 
 use Kanboard\Core\Plugin\Base;
+use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 
 class Plugin extends Base
 {
@@ -10,6 +11,9 @@ class Plugin extends Base
     {
         if (! isset($this->container['deployClock'])) {
             $this->container['deployClock'] = $this->container->protect(static fn (): int => time());
+        }
+        if (! isset($this->container['deployBackends'])) {
+            $this->container['deployBackends'] = static fn (): BackendRegistry => new BackendRegistry();
         }
     }
 

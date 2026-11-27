@@ -1,0 +1,22 @@
+[
+  {
+    "deploymentId": "app-run-2",
+    "title": "kb-deploy:0:fedcba9876543210",
+    "status": "running",
+    "createdAt": "2026-11-27T18:01:00.000Z",
+    "startedAt": "2026-11-27T18:01:01.000Z",
+    "finishedAt": null,
+    "errorMessage": null,
+    "logPath": "/logs/app-run-2.log"
+  },
+  {
+    "deploymentId": "app-run-1",
+    "title": "kb-deploy:0:0123456789abcdef",
+    "status": "done",
+    "createdAt": "2026-11-27T18:00:00.000Z",
+    "startedAt": "2026-11-27T18:00:01.000Z",
+    "finishedAt": "2026-11-27T18:00:05.000Z",
+    "errorMessage": null,
+    "logPath": "/logs/app-run-1.log"
+  }
+]
