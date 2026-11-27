@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Deploy;
 
 use Kanboard\Core\Plugin\Base;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
+use Kanboard\Plugin\Deploy\Console\CheckCommand;
 use Kanboard\Plugin\Deploy\Model\ConnectionModel;
 use Kanboard\Plugin\Deploy\Model\KeySource;
 use Kanboard\Plugin\Deploy\Model\TargetModel;
@@ -26,6 +27,9 @@ class Plugin extends Base
         }
         if (! isset($this->container['deployTargets'])) {
             $this->container['deployTargets'] = static fn ($container): TargetModel => new TargetModel($container);
+        }
+        if (isset($this->container['cli'])) {
+            $this->container['cli']->add(new CheckCommand($this->container));
         }
     }
 
