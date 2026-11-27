@@ -1,0 +1,34 @@
+{
+    "name": "Deploy",
+    "description": "Manage deployments from Kanboard.",
+    "version": "0.1.0",
+    "author": "Carmelo Santana",
+    "homepage": "https://github.com/carmelosantana/kanboard-deploy",
+    "license": "MIT",
+    "kanboard_version": ">=1.2.47",
+    "php_version": ">=8.4",
+    "requires": [
+        {
+            "plugin": "Vault",
+            "min_version": "1.1.0",
+            "reason": "holds the Dokploy API key"
+        },
+        {
+            "plugin": "Foreman",
+            "min_version": "1.0.0",
+            "reason": "follows running deploys"
+        }
+    ],
+    "recommends": [
+        {
+            "plugin": "Agents",
+            "min_version": "0.5.0",
+            "reason": "agent identities never approve"
+        },
+        {
+            "plugin": "Harbor",
+            "min_version": "2.0.0",
+            "reason": "tokens and theme"
+        }
+    ]
+}
