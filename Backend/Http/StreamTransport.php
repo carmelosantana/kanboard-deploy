@@ -76,8 +76,14 @@ final class StreamTransport implements Transport
             try {
                 $metadata = stream_get_meta_data($stream);
                 $status = $this->status($metadata['wrapper_data'] ?? []);
-                $cap = $status >= 200 && $status < 300 ? self::SUCCESS_BODY_CAP : self::ERROR_BODY_CAP;
-                $body = stream_get_contents($stream, $cap + 1);
+                $errorKeys = [];
+                $readLimit = self::SUCCESS_BODY_CAP + 1;
+                if ($status < 200 || $status >= 300) {
+                    $errorKeys = $this->errorKeyVariants($key);
+                    // Read enough to redact any encoded key that crosses the detail cap.
+                    $readLimit = self::ERROR_BODY_CAP + max(array_map('strlen', $errorKeys));
+                }
+                $body = stream_get_contents($stream, $readLimit);
                 if ($wrapperTimedOut || stream_get_meta_data($stream)['timed_out']) {
                     throw new BackendException('timeout', $status);
                 }
@@ -91,7 +97,7 @@ final class StreamTransport implements Transport
             restore_error_handler();
         }
 
-        return $this->decode(new Response($status, $body), $method, $key);
+        return $this->decode(new Response($status, $body), $method, $key, $errorKeys);
     }
 
     private function validatedUrl(string $url, array &$headers): string
@@ -174,6 +180,7 @@ final class StreamTransport implements Transport
         #[\SensitiveParameter] Response $response,
         string $method,
         #[\SensitiveParameter] string $key,
+        #[\SensitiveParameter] array $errorKeys,
     ): mixed
     {
         if (!$response->isSuccessful()) {
@@ -183,7 +190,7 @@ final class StreamTransport implements Transport
                 $response->status >= 300 && $response->status < 400 => 'redirect_refused',
                 default => 'http_error',
             };
-            throw new BackendException($reason, $response->status, $this->errorDetail($response->body, $key));
+            throw new BackendException($reason, $response->status, $this->errorDetail($response->body, $errorKeys));
         }
         if (strlen($response->body) > self::SUCCESS_BODY_CAP || str_contains($response->body, $key)) {
             throw new BackendException('bad_response', $response->status);
@@ -204,20 +211,34 @@ final class StreamTransport implements Transport
         return $value;
     }
 
+    private function errorKeyVariants(#[\SensitiveParameter] string $key): array
+    {
+        $variants = [$key, rawurlencode($key), urlencode($key)];
+        $json = json_encode($key);
+        if ($json !== false) {
+            $variants[] = substr($json, 1, -1);
+        }
+        return $variants;
+    }
+
     private function errorDetail(
         #[\SensitiveParameter] string $body,
-        #[\SensitiveParameter] string $key,
+        #[\SensitiveParameter] array $errorKeys,
     ): string {
-        $body = substr($body, 0, self::ERROR_BODY_CAP);
         // Strip ANSI control strings, CSI sequences and any remaining escape bytes.
         $body = preg_replace(
             '#\x1b(?:[\]PX^_].*?(?:\x07|\x1b\x5c|$)|\[[0-?]*[ -/]*[@-~]|[ -/]+[@-~]|[\x40-\x5a\x5c-\x5f])#s',
             '',
             $body,
         ) ?? '';
-        $detail = str_replace($key, '[redacted]', str_replace("\x1b", '', $body));
+        $detail = strtr(str_replace("\x1b", '', $body), array_fill_keys($errorKeys, '[redacted]'));
+        foreach ($errorKeys as $variant) {
+            if (str_contains($detail, $variant)) {
+                return '';
+            }
+        }
 
-        return str_contains($detail, $key) ? '' : substr($detail, 0, self::ERROR_BODY_CAP);
+        return substr($detail, 0, self::ERROR_BODY_CAP);
     }
 
     private function containsKey(#[\SensitiveParameter] mixed $value, #[\SensitiveParameter] string $key): bool

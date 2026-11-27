@@ -75,8 +75,16 @@ final class StreamTransportTest extends Base
 
     public function testErrorDetailIsCappedStrippedAndRedacted(): void
     {
-        // Killed by removing the cap, ANSI stripping, or key redaction.
-        $exception = $this->getFailure('/500-big');
+        // Killed by removing the cap, ANSI stripping, key redaction, or the get() key's SensitiveParameter attribute.
+        $ignoreArgs = ini_set('zend.exception_ignore_args', '0');
+        $maxLength = ini_set('zend.exception_string_param_max_len', '64');
+        try {
+            $exception = $this->getFailure('/500-big');
+            $trace = (string) $exception;
+        } finally {
+            ini_set('zend.exception_ignore_args', $ignoreArgs);
+            ini_set('zend.exception_string_param_max_len', $maxLength);
+        }
         $detail = $exception->detail();
 
         $this->assertSame('http_error', $exception->reason());
@@ -85,9 +93,35 @@ final class StreamTransportTest extends Base
         $this->assertLessThanOrEqual(8192, strlen($detail));
         $this->assertTrue(str_contains($detail, '[redacted]'), 'The detail is missing the redaction marker');
         $this->assertFalse(str_contains($detail, "\x1b"), 'The detail contains an escape byte');
-        foreach ([$exception->getMessage(), $detail, (string) $exception] as $diagnostic) {
+        foreach ([$exception->getMessage(), $detail, $trace] as $diagnostic) {
             $this->assertFalse(str_contains($diagnostic, self::KEY), 'A diagnostic contains the API key');
         }
+    }
+
+    /** @dataProvider errorKeyEncodings */
+    public function testErrorDetailRedactsKeysAcrossTheCap(string $path, callable $encodeKey): void
+    {
+        // Killed by capping before redaction, insufficient lookahead, or omitting any key encoding.
+        $key = 'test"/ key+% &-0123456789abcdef';
+        $url = $this->startStub()->url($path);
+        $exception = $this->failure(fn () => (new StreamTransport(true))->get($url, [], $key));
+        $detail = $exception->detail();
+
+        $this->assertSame('http_error', $exception->reason());
+        $this->assertLessThanOrEqual(8192, strlen($detail));
+        // Every longer prefix also contains these first eight bytes.
+        $this->assertFalse(str_contains($detail, substr($encodeKey($key), 0, 8)), 'The detail contains a key prefix');
+        $this->assertTrue(str_contains($detail, '[redacted]'), 'The detail is missing the redaction marker');
+    }
+
+    public static function errorKeyEncodings(): array
+    {
+        return [
+            'raw' => ['/500-boundary', static fn (string $key): string => $key],
+            'JSON' => ['/500-json-key', static fn (string $key): string => substr(json_encode($key, JSON_THROW_ON_ERROR), 1, -1)],
+            'raw URL' => ['/500-rawurl-key', rawurlencode(...)],
+            'form URL' => ['/500-form-key', urlencode(...)],
+        ];
     }
 
     public function testSlowResponseTimesOutWithinThreeSeconds(): void

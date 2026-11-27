@@ -36,6 +36,19 @@ switch ($path) {
         http_response_code(500);
         echo "\033[31m".$key."\033[0m".str_repeat('x', 20 * 1024);
         break;
+    case '/500-boundary':
+    case '/500-json-key':
+    case '/500-rawurl-key':
+    case '/500-form-key':
+        http_response_code(500);
+        $echoedKey = match ($path) {
+            '/500-json-key' => substr(json_encode($key, JSON_THROW_ON_ERROR), 1, -1),
+            '/500-rawurl-key' => rawurlencode($key),
+            '/500-form-key' => urlencode($key),
+            default => $key,
+        };
+        echo str_repeat('x', 8192 - 12).$echoedKey.str_repeat('x', 8192);
+        break;
     case '/slow':
         sleep(10);
         echo '{}';
