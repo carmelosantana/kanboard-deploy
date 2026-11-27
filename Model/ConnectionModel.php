@@ -1,0 +1,118 @@
+<?php
+
+namespace Kanboard\Plugin\Deploy\Model;
+
+use InvalidArgumentException;
+use Kanboard\Plugin\Deploy\Backend\CheckResult;
+use PDO;
+use Pimple\Container;
+use RuntimeException;
+
+final class ConnectionModel
+{
+    private const TABLE = 'deploy_connections';
+    private const SHARES = 'deploy_connection_projects';
+    private const REF = '~^vault://[1-9][0-9]{0,9}/[A-Za-z0-9%._-]{1,128}$~D';
+
+    public function __construct(private readonly Container $container)
+    {
+    }
+
+    public function create(array $input, int $actorId): int
+    {
+        $name = $input['name'] ?? null;
+        if (!is_string($name) || $name === '' || mb_strlen($name, 'UTF-8') > 100) {
+            throw new InvalidArgumentException('Invalid connection name');
+        }
+
+        $allowHttp = in_array($input['allow_http'] ?? false, [true, 1, '1'], true);
+        $url = $this->normalizeUrl($input['base_url'] ?? null, $allowHttp);
+
+        $ref = $input['vault_ref'] ?? null;
+        if (!is_string($ref) || preg_match(self::REF, $ref) !== 1) {
+            throw new InvalidArgumentException('Invalid Vault reference');
+        }
+
+        $id = $this->container['db']->table(self::TABLE)->persist([
+            'name' => $name,
+            'backend' => 'dokploy',
+            'base_url' => $url,
+            'allow_http' => (int) $allowHttp,
+            'vault_ref' => $ref,
+            'created_by' => $actorId,
+            'created_at' => ($this->container['deployClock'])(),
+        ]);
+        if ($id === false) {
+            throw new RuntimeException('Could not create Deploy connection');
+        }
+
+        return (int) $id;
+    }
+
+    public function getById(int $id): ?array
+    {
+        return $this->container['db']->table(self::TABLE)->eq('id', $id)->findOne();
+    }
+
+    public function share(int $connectionId, int $projectId): void
+    {
+        $db = $this->container['db'];
+        $onDuplicate = $db->getConnection()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
+            ? 'ON DUPLICATE KEY UPDATE connection_id = connection_id'
+            : 'ON CONFLICT (connection_id, project_id) DO NOTHING';
+
+        $db->execute(
+            'INSERT INTO '.self::SHARES.' (connection_id, project_id) VALUES (?, ?) '.$onDuplicate,
+            [$connectionId, $projectId],
+        );
+    }
+
+    public function unshare(int $connectionId, int $projectId): void
+    {
+        $this->container['db']->table(self::SHARES)
+            ->eq('connection_id', $connectionId)
+            ->eq('project_id', $projectId)
+            ->remove();
+    }
+
+    public function forProject(int $projectId): array
+    {
+        return $this->container['db']->table(self::TABLE)
+            ->columns(self::TABLE.'.*')
+            ->join(self::SHARES, 'connection_id', 'id')
+            ->eq(self::SHARES.'.project_id', $projectId)
+            ->findAll();
+    }
+
+    public function remove(int $id): void
+    {
+        $this->container['db']->table(self::TABLE)->eq('id', $id)->remove();
+    }
+
+    public function recordCheck(int $id, string $status, ?CheckResult $result): void
+    {
+        $this->container['db']->table(self::TABLE)->eq('id', $id)->update([
+            'backend_version' => $result?->version,
+            'key_role' => $result?->role,
+            'last_check_at' => ($this->container['deployClock'])(),
+            'last_check_status' => $status,
+        ]);
+    }
+
+    private function normalizeUrl(mixed $value, bool $allowHttp): string
+    {
+        $url = is_string($value) ? rtrim($value, '/') : '';
+        $parts = parse_url($url);
+        $scheme = strtolower($parts['scheme'] ?? '');
+        if (
+            !filter_var($url, FILTER_VALIDATE_URL) || strlen($url) > 255
+            || str_contains($url, '\\')
+            || isset($parts['user']) || isset($parts['query']) || isset($parts['fragment'])
+            || ($scheme !== 'https' && !($scheme === 'http' && $allowHttp))
+        ) {
+            throw new InvalidArgumentException('Invalid connection URL');
+        }
+
+        return $url;
+    }
+}
