@@ -1,6 +1,6 @@
 # Deploy
 
-A Kanboard plugin for managing deployments to Dokploy. The P0 backend can check a connection, list its Dokploy services, and store deployment targets for Kanboard projects that share the connection.
+A Kanboard plugin for managing deployments to Dokploy. Deploy checks connections, maps Dokploy services to Kanboard projects, and tracks deploy, redeploy, and environment change requests from tasks.
 
 Status: pre-release, not listed
 
@@ -13,7 +13,7 @@ Status: pre-release, not listed
 
 ## Manual setup
 
-These steps describe the full owner setup. The Deploy settings page is planned for P2, and the seal key is used by the request workflow planned for P1.
+These steps describe the full owner setup. The Deploy settings and approval pages are planned for P2.
 
 1. Install Vault, set `VAULT_SERVER_KEY_FILE` to a path outside `DATA_DIR`, and enable Server sharing in **Settings → Vault**.
 2. Install Foreman and add its crontab line, such as `* * * * * cd /var/www/app && php cli foreman:run` with your Kanboard path. On setups that support it, you can use Foreman's page-visit fallback.
@@ -22,6 +22,8 @@ These steps describe the full owner setup. The Deploy settings page is planned f
 5. Set `DEPLOY_SEAL_KEY_FILE` to a path outside `DATA_DIR`.
 6. In **Settings → Deploy**, add the connection, share it with the Kanboard projects that need it, and mark production targets as `protected`. Review the shares and target protection when adding a service.
 7. Rotate the Dokploy key when needed. Create a new key and update the password in the same Vault entry so the reference stays the same.
+
+Dokploy API keys can stay active after their member is removed. When removing a member or retiring a key, revoke the API key in Dokploy itself. Failed builds can send app secrets to Dokploy notifications, so keep those notification channels private.
 
 ## Check a connection
 
@@ -32,3 +34,41 @@ php cli deploy:check <connection_id>
 ```
 
 A successful check prints the Dokploy version, the API user's role, and the available services grouped by project and environment. A failed check prints a status code and exits nonzero.
+
+## Requests and approvals
+
+Project members can request a deploy, redeploy, or environment change for a target mapped to the task's project. Requests for unprotected targets proceed immediately. Requests for protected targets wait for approval from a human project manager for the task's project or a Kanboard administrator. The requester and agent identities are ineligible to approve. The approver must confirm their Kanboard password and supply a current 2FA code if they have enrolled in two-factor authentication.
+
+Pending requests expire after 24 hours. If the target mapping changes while a request is pending, Deploy refuses it at approval time. The requester can withdraw their own pending request. Project members can cancel an in-flight deployment without approval.
+
+Deploy keeps the original request details and appends events as its status changes. Foreman's `deploy.follow` job runs every minute to track runs and expire pending requests. Deploy stores up to 200 scrubbed log lines when a matched run ends.
+
+## Agents and JSON-RPC
+
+Use a Kanboard user credential scoped by that user's project permissions. Deploy rejects the shared `jsonrpc` application credential with an access-denied error. Agents can submit requests through the same protected-target gate as other users. Approval is handled by the approval service in P1, with the browser form planned for P2.
+
+| Procedure | Parameters | Result or action |
+| --- | --- | --- |
+| `deployTargetList` | `project_id` | List the project's targets. |
+| `deployRequestList` | Exactly one of `project_id` or `task_id`, optional `status` and `limit` (default 100, maximum 1000) | List requests in scope. |
+| `deployRequestGet` | `request_id` | Get a request and refresh its status at most once every 15 seconds. |
+| `deployLogRead` | `request_id`, optional `tail` (1–1000, default 100) | Read the scrubbed live or stored log tail. |
+| `deployEnvKeys` | `target_id` | List environment variable names. |
+| `deployRun` | `task_id`, `target_id`, optional `redeploy` (boolean, default `false`) | Request a deploy or redeploy. |
+| `deployEnvChange` | `task_id`, `target_id`, `set` (object), `unset` (array) | Request an environment change. |
+| `deployCancel` | `request_id` | Send a cancellation for an in-flight run. |
+| `deployWithdraw` | `request_id` | Withdraw your own pending request. |
+
+A protected request returns a successful result with `request_id`, `status` set to `pending_approval`, `approve_url`, and `expires_at`. The URL points to the approval page planned for P2.
+
+| Code | Message | `data.reason` values |
+| --- | --- | --- |
+| `-32001` | `not_permitted` | `role`, `project`, `target`, `self_approval`, `agent`, `own_request_only`, `step_up`, `jsonrpc_app` |
+| `-32002` | `backend_unavailable` | `unauthorized`, `rate_limited`, `redirect_refused`, `http_error`, `timeout`, `unreachable`, `bad_response`, `insecure_url`, `key_unavailable`, `version_too_old`, `seal_error` |
+| `-32003` | `conflict` | `in_flight`, `stale_env`, `expired`, `wrong_state`, `mapping_changed` |
+
+## Seal key
+
+Set `DEPLOY_SEAL_KEY_FILE` in Kanboard's environment to an absolute path outside `DATA_DIR`. Deploy creates a 32-byte key file with permissions `0600` on first use in a directory with permissions `0700`. If the variable is unset, the default path is `DATA_DIR/deploy/seal.key`.
+
+Deploy uses libsodium to seal new environment values while a protected request awaits approval. The request record keeps a masked diff, and Deploy clears the sealed values when the request reaches an end state.
