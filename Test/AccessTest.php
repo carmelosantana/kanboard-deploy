@@ -2,7 +2,9 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
+use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Model\Access;
+use Kanboard\Plugin\Deploy\Model\AgentCheck;
 use KanboardTests\units\Base;
 
 final class AccessTest extends Base
@@ -42,7 +44,7 @@ final class AccessTest extends Base
         ];
     }
 
-    public function testRequestRequiresAnExistingTaskAndTargetInItsProject(): void
+    public function testRequestRequiresATargetInTheTasksProject(): void
     {
         $taskId = (int) $this->container['taskCreationModel']->create(['title' => 'Deploy', 'project_id' => $this->project]);
         $targetId = $this->createTarget($this->otherProject);
@@ -50,6 +52,12 @@ final class AccessTest extends Base
 
         $this->assertSame('target', $this->access->canRequest($manager, $taskId, $targetId));
         $this->assertSame('target', $this->access->canRequest($manager, $taskId, 0));
+    }
+
+    public function testMissingTaskIsDeniedWithProjectReason(): void
+    {
+        $targetId = $this->createTarget($this->project);
+
         $this->assertSame('project', $this->access->canRequest($this->users['admin'], 0, $targetId));
     }
 
@@ -76,10 +84,20 @@ final class AccessTest extends Base
 
     public function testAgentCheckCanReportNoAgentWithoutDenyingApproval(): void
     {
-        $this->container['deployAgentCheck'] = $this->container->protect(static fn (int $id): bool => false);
+        $this->container['deployAgentCheck'] = new AgentCheck($this->container, '\No\Such\AgentTable');
         $request = ['project_id' => $this->project, 'requested_by' => $this->users['member']];
 
         $this->assertNull($this->access->canApprove($this->users['bot'], $request));
+    }
+
+    public function testAgentWithProjectManagerRoleCannotApprove(): void
+    {
+        $bot = $this->users['bot'];
+        $this->assertTrue($this->container['userModel']->update(['id' => $bot, 'role' => Role::APP_USER]));
+        $this->assertTrue($this->container['projectUserRoleModel']->addUser($this->project, $bot, Role::PROJECT_MANAGER));
+        $request = ['project_id' => $this->project, 'requested_by' => $this->users['member']];
+
+        $this->assertSame('agent', $this->access->canApprove($bot, $request));
     }
 
     public function testOnlyRequesterCanWithdraw(): void

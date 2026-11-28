@@ -15,6 +15,7 @@ final class Access
     {
         $task = $this->container['taskFinderModel']->getById($taskId);
         if (empty($task)) {
+            // Without a task, there is no project scope for the request.
             return 'project';
         }
 
@@ -43,7 +44,7 @@ final class Access
             return $role === '' ? 'project' : 'role';
         }
 
-        return ($this->container['deployAgentCheck'])($userId) ? 'agent' : null;
+        return $this->container['deployAgentCheck']->isAgent($userId) ? 'agent' : null;
     }
 
     public function canWithdraw(int $userId, array $request): ?string

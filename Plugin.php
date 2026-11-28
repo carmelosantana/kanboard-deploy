@@ -3,9 +3,9 @@
 namespace Kanboard\Plugin\Deploy;
 
 use Kanboard\Core\Plugin\Base;
-use Kanboard\Plugin\Agents\Model\AgentTable;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Console\CheckCommand;
+use Kanboard\Plugin\Deploy\Model\AgentCheck;
 use Kanboard\Plugin\Deploy\Model\ConnectionModel;
 use Kanboard\Plugin\Deploy\Model\EventLog;
 use Kanboard\Plugin\Deploy\Model\KeySource;
@@ -22,10 +22,7 @@ class Plugin extends Base
             $this->container['deployClock'] = $this->container->protect(static fn (): int => time());
         }
         if (! isset($this->container['deployAgentCheck'])) {
-            $container = $this->container;
-            $container['deployAgentCheck'] = $container->protect(
-                static fn (int $id): bool => class_exists(AgentTable::class) && (new AgentTable($container))->isAgent($id),
-            );
+            $this->container['deployAgentCheck'] = static fn ($container): AgentCheck => new AgentCheck($container);
         }
         if (! isset($this->container['deployBackends'])) {
             $this->container['deployBackends'] = static fn (): BackendRegistry => new BackendRegistry();

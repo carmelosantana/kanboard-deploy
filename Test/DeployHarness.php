@@ -29,9 +29,6 @@ trait DeployHarness
                 return 'test-key-0123456789abcdef';
             }
         };
-        $container['deployAgentCheck'] = $container->protect(fn (int $id): bool => $id === $this->users['bot']);
-        (new Plugin($container))->initialize();
-
         $this->project = (int) $container['projectModel']->create(['name' => 'Web']);
         $this->otherProject = (int) $container['projectModel']->create(['name' => 'Other']);
         foreach ([
@@ -49,6 +46,17 @@ trait DeployHarness
             'username' => 'bot',
             'role' => Role::APP_ADMIN,
         ]);
+        $container['deployAgentCheck'] = new class ($this->users['bot']) {
+            public function __construct(private readonly int $botId)
+            {
+            }
+
+            public function isAgent(int $userId): bool
+            {
+                return $userId === $this->botId;
+            }
+        };
+        (new Plugin($container))->initialize();
     }
 
     protected function tearDown(): void
