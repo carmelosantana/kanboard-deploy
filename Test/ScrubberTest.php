@@ -73,4 +73,12 @@ final class ScrubberTest extends TestCase
             'Quoted env redaction left a value or removed the short flag',
         );
     }
+
+    public function testUnescapedDoubleQuotedEnvValuesAreScrubbed(): void
+    {
+        $values = EnvDiff::values('P="a\\"bcdef"');
+
+        $this->assertTrue(Scrubber::scrub('received a"bcdef', '', $values) === 'received [redacted]',
+            'The scrubber exposed an unescaped double-quoted value');
+    }
 }

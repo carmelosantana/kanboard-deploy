@@ -31,14 +31,14 @@ final class EnvDiff
 
         $append = [];
         foreach ($set as $key => $value) {
-            $assignment = $key.'='.$value;
             if (isset($positions[$key])) {
                 $position = $positions[$key][array_key_last($positions[$key])];
                 $line = $lines[$position];
+                $prefix = substr($line, 0, strpos($line, '=') + 1);
                 $ending = substr($line, strlen(rtrim($line, "\r\n")));
-                $lines[$position] = $assignment.$ending;
+                $lines[$position] = $prefix.$value.$ending;
             } else {
-                $append[] = $assignment;
+                $append[] = $key.'='.$value;
             }
         }
 
@@ -83,7 +83,10 @@ final class EnvDiff
             $diff[] = (isset($values[$key]) ? '~ ' : '+ ').$key.'=••••';
         }
         foreach (array_unique($unset) as $key) {
-            $diff[] = '- '.$key;
+            // Unsetting an absent key has no effect, so omit it from the diff.
+            if (isset($values[$key])) {
+                $diff[] = '- '.$key;
+            }
         }
 
         return $diff;
@@ -103,7 +106,14 @@ final class EnvDiff
         foreach ($assignments as $value) {
             $values[] = $value;
             if (strlen($value) >= 2 && ($value[0] === '"' || $value[0] === "'") && $value[0] === $value[-1]) {
-                $values[] = substr($value, 1, -1);
+                $inner = substr($value, 1, -1);
+                $values[] = $inner;
+                if ($value[0] === '"') {
+                    $unescaped = strtr($inner, ['\"' => '"', '\\\\' => '\\']);
+                    if ($unescaped !== $inner) {
+                        $values[] = $unescaped;
+                    }
+                }
             }
         }
 
@@ -117,7 +127,7 @@ final class EnvDiff
         $positions = [];
         $assignments = [];
         foreach ($lines as $position => $line) {
-            if (preg_match('/\A('.self::KEY.')=([^\r\n]*)/', $line, $match)) {
+            if (preg_match('/\A[ \t]*(?:export )?('.self::KEY.')=([^\r\n]*)/', $line, $match)) {
                 $values[$match[1]] = $match[2];
                 $positions[$match[1]][] = $position;
                 $assignments[] = $match[2];

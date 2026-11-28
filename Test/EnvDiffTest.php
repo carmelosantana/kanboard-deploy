@@ -51,6 +51,33 @@ final class EnvDiffTest extends TestCase
         $this->assertTrue(EnvDiff::hash($current) === hash('sha256', $current), 'Unexpected base hash');
     }
 
+    public function testSetPreservesExportAndIndentation(): void
+    {
+        foreach (['export ', '  ', "\t export "] as $prefix) {
+            $current = "# Skipped\r\n".$prefix."TOKEN=abcdef\r\n# Tail";
+            $expected = "# Skipped\r\n".$prefix."TOKEN=updated-fixture\r\n# Tail";
+            $this->assertTrue(EnvDiff::apply($current, ['TOKEN' => 'updated-fixture'], []) === $expected,
+                'Replacing an assignment changed its prefix or surrounding bytes');
+            $this->assertSame(['~ TOKEN=••••'], EnvDiff::masked($current, ['TOKEN' => 'updated-fixture'], []));
+            $this->assertSame(hash('sha256', $current), EnvDiff::hash($current));
+        }
+    }
+
+    public function testUnsetRemovesExportedAndIndentedAssignments(): void
+    {
+        foreach (['export ', '  ', "\t export "] as $prefix) {
+            $current = "# Skipped\n".$prefix."TOKEN=abcdef\r\n# Tail";
+            $this->assertTrue(EnvDiff::apply($current, [], ['TOKEN']) === "# Skipped\n# Tail",
+                'Unsetting an assignment changed surrounding bytes or left the assignment');
+            $this->assertSame(['- TOKEN'], EnvDiff::masked($current, [], ['TOKEN']));
+        }
+    }
+
+    public function testMaskedDiffOmitsAbsentUnsetKeys(): void
+    {
+        $this->assertSame([], EnvDiff::masked('TOKEN=abcdef', [], ['ABSENT']));
+    }
+
     public function testValidationRejectsInvalidChangesAtEachEntryPoint(): void
     {
         $invalid = [
@@ -106,5 +133,36 @@ final class EnvDiffTest extends TestCase
             '"double-fixture"', 'double-fixture', "'single-fixture'", 'single-fixture',
             "'literal-fixture\"", 'plain-fixture',
         ], 'Unexpected values for log redaction');
+    }
+
+    public function testValuesIncludeExportedAndIndentedAssignments(): void
+    {
+        foreach (['export ', '  ', "\t export "] as $prefix) {
+            $this->assertTrue(EnvDiff::values($prefix.'TOKEN=abcdef') === ['abcdef'],
+                'An assignment with an export or indentation prefix was skipped');
+        }
+    }
+
+    public function testValuesIncludeUnescapedDoubleQuotedAssignments(): void
+    {
+        $current = <<<'ENV'
+P="a\"bcdef"
+PATH="left\\right\q"
+SINGLE='left\\right'
+ENV;
+
+        $expected = <<<'VALUES'
+"a\"bcdef"
+a\"bcdef
+a"bcdef
+"left\\right\q"
+left\\right\q
+left\right\q
+'left\\right'
+left\\right
+VALUES;
+
+        $this->assertTrue(EnvDiff::values($current) === explode("\n", $expected),
+            'Unexpected values for escaped quotes and backslashes');
     }
 }
