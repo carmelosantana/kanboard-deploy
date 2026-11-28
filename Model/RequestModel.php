@@ -17,7 +17,7 @@ final class RequestModel
 
     private const TRANSITIONS = [
         'pending_approval' => ['approved', 'expired', 'withdrawn', 'refused'],
-        'approved' => ['queued', 'done', 'error'],
+        'approved' => ['queued', 'done', 'error', 'refused'],
         'queued' => ['running', 'done', 'error', 'cancelled'],
         'running' => ['done', 'error', 'cancelled'],
     ];
@@ -157,7 +157,19 @@ final class RequestModel
     {
         $pdo = $this->container['db']->getConnection();
         if ($pdo->inTransaction()) {
-            return $operation($pdo);
+            // An audit write can fail after the row update. Keep both atomic so
+            // the caller can record a terminal error in its outer transaction.
+            $pdo->exec('SAVEPOINT deploy_request_write');
+            try {
+                $result = $operation($pdo);
+            } catch (Throwable $e) {
+                $pdo->exec('ROLLBACK TO SAVEPOINT deploy_request_write');
+                throw $e;
+            } finally {
+                $pdo->exec('RELEASE SAVEPOINT deploy_request_write');
+            }
+
+            return $result;
         }
         $pdo->beginTransaction();
         try {

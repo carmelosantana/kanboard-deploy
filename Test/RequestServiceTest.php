@@ -3,12 +3,18 @@
 namespace Kanboard\Plugin\Deploy\Test;
 
 use DomainException;
+use Kanboard\Model\CommentModel;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\EnvDiff;
 use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
 use Kanboard\Plugin\Deploy\Model\SealKeyFile;
 use Kanboard\Plugin\Deploy\Model\Sealer;
+use Kanboard\Plugin\Deploy\Model\TaskNotes;
+use Kanboard\Plugin\Deploy\Service\RequestService;
 use KanboardTests\units\Base;
+use PDO;
+use Psr\Log\AbstractLogger;
+use RuntimeException;
 
 require_once __DIR__.'/DeployHarness.php';
 require_once __DIR__.'/FakeTransport.php';
@@ -151,7 +157,7 @@ final class RequestServiceTest extends Base
         $this->assertSame(EnvDiff::hash($this->currentEnv()), $row['env_base_hash']);
         $this->assertSame(EnvDiff::keys(['TOKEN' => self::NEW], ['DROP']), json_decode($row['env_keys'], true));
         $this->assertNull($row['sealed_values']);
-        $this->assertEnvWrite();
+        $this->assertEnvWrite(1);
         $events = $this->events($id, ['requested', 'env_written']);
         $this->assertSame(['keys' => ['TOKEN', 'DROP']], json_decode($events[1]['data'], true));
         $this->assertSame([['vault://1/key', 'deploy:run']], $this->keySource->reads);
@@ -173,7 +179,7 @@ final class RequestServiceTest extends Base
         $this->approveForExecution($id);
         $result = $this->service()->execute($id, $this->users['manager']);
         $this->assertSame(['request_id' => $id, 'status' => 'done'], $result);
-        $this->assertEnvWrite();
+        $this->assertEnvWrite(2);
         $this->assertNull($this->request($id)['sealed_values']);
         $this->assertCount(2, $this->keySource->reads);
         $this->assertNoSecrets([$result, $this->events($id, ['requested', 'gated', 'approved', 'env_written']), $this->comments()], $blob);
@@ -263,6 +269,197 @@ final class RequestServiceTest extends Base
         $this->assertSame([], $this->transport->requests);
     }
 
+    /** @dataProvider invalidApprovers */
+    public function testExecuteRejectsAnIneligibleRecordedApprover(string $user, string $reason): void
+    {
+        $this->protectTarget();
+        $id = $this->runRequest()['request_id'];
+        $actor = $this->users[$user];
+        $this->container['deployRequests']->transition($id, 'approved', $actor, [
+            'approved_at' => 1764000000, 'approved_by' => $actor,
+        ]);
+        $this->assertProblem('not_permitted', $reason, fn () => $this->service()->execute($id, $actor));
+        $this->assertSame([], $this->transport->requests);
+    }
+
+    public static function invalidApprovers(): array
+    {
+        return [['member', 'self_approval'], ['bot', 'agent']];
+    }
+
+    public function testExecuteLeavesApprovalForTheOuterTransactionToRollBackOnInFlightConflict(): void
+    {
+        $this->protectTarget();
+        $id = $this->envRequest()['request_id'];
+        $blob = $this->sealedValues($id);
+        $this->assertTrue(is_string($blob) && $blob !== '');
+        $pendingSibling = $this->runRequest()['request_id'];
+        $this->approveForExecution($pendingSibling);
+        $this->container['deployRequests']->transition($pendingSibling, 'queued', $this->users['manager']);
+        $this->transport->requests = [];
+        $this->keySource->reads = [];
+
+        $pdo = $this->container['db']->getConnection();
+        $pdo->beginTransaction();
+        try {
+            $this->approveForExecution($id);
+            $this->assertProblem('conflict', 'in_flight', fn () => $this->service()->execute($id, $this->users['manager']));
+            $this->assertSame('approved', $this->request($id)['status']);
+            $this->events($id, ['requested', 'gated', 'approved']);
+        } finally {
+            $pdo->rollBack();
+        }
+
+        $this->assertSame('pending_approval', $this->request($id)['status']);
+        $this->assertNull($this->request($id)['approved_by']);
+        $this->assertTrue($this->sealedValues($id) === $blob, 'The pending seal changed');
+        $this->events($id, ['requested', 'gated']);
+        $this->assertSame([], $this->transport->requests);
+        $this->assertSame([], $this->keySource->reads);
+    }
+
+    /** @dataProvider approvalTransactions */
+    public function testExecuteRefusesAndWipesTheSealWhenTheMappingChanged(bool $outerTransaction): void
+    {
+        $this->protectTarget();
+        $id = $this->envRequest()['request_id'];
+        $this->approveForExecution($id);
+        $this->container['db']->table('deploy_targets')->eq('id', $this->target)->update(['service_id' => 'app-2']);
+        $this->transport->requests = [];
+        $this->keySource->reads = [];
+
+        $pdo = $this->container['db']->getConnection();
+        $afterCommit = null;
+        $refusalNote = "Deploy: request $id refused";
+        if ($outerTransaction) {
+            $pdo->beginTransaction();
+        }
+        try {
+            $this->assertProblem('conflict', 'mapping_changed', function () use ($id, &$afterCommit): void {
+                $this->service()->execute($id, $this->users['manager'], $afterCommit);
+            });
+            if ($outerTransaction) {
+                $this->assertNotContains($refusalNote, $this->comments());
+                $this->assertIsCallable($afterCommit);
+                $pdo->commit();
+                $afterCommit();
+            }
+        } finally {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
+        $this->assertContains($refusalNote, $this->comments());
+        $this->assertSame('refused', $this->request($id)['status']);
+        $this->assertNull($this->request($id)['sealed_values']);
+        $this->events($id, ['requested', 'gated', 'approved', 'refused']);
+        $this->assertSame([], $this->transport->requests);
+        $this->assertSame([], $this->keySource->reads);
+    }
+
+    public static function approvalTransactions(): array
+    {
+        return [[false], [true]];
+    }
+
+    public function testExecuteReadsTheSnapshotFromTheNamedRequestedEvent(): void
+    {
+        $this->protectTarget();
+        $id = $this->runRequest()['request_id'];
+        $events = $this->container['deployEvents'];
+        $requested = $events->forRequest($id)[0];
+        // Simulate an earlier audit event without a snapshot.
+        $this->container['db']->table('deploy_events')->eq('id', $requested['id'])->update([
+            'event' => 'status', 'data' => '[]',
+        ]);
+        $events->append($id, $this->users['member'], 'requested', json_decode($requested['data'], true));
+        $this->approveForExecution($id);
+
+        $this->assertSame(['request_id' => $id, 'status' => 'queued'], $this->service()->execute($id, $this->users['manager']));
+        $this->assertSame(['/api/application.deploy'], array_column($this->transport->requests, 1));
+    }
+
+    public function testAuditFailureAfterEnvWriteCommitsAnErrorAndRethrows(): void
+    {
+        $pdo = $this->container['db']->getConnection();
+        if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'sqlite') {
+            $this->markTestSkipped('Uses a SQLite trigger to inject an audit write failure');
+        }
+        $pdo->exec("CREATE TEMP TRIGGER fail_env_event BEFORE INSERT ON deploy_events
+            WHEN NEW.event = 'env_written' BEGIN SELECT RAISE(ABORT, 'test_event_failure'); END");
+
+        try {
+            $this->envRequest();
+            $this->fail('Expected the audit failure to be rethrown');
+        } catch (RuntimeException $e) {
+            $this->assertSame('event_write_failed', $e->getMessage());
+        }
+
+        $this->assertSame(['/api/application.one', '/api/application.saveEnvironment'],
+            array_column($this->transport->requests, 1));
+        $row = $this->container['db']->table('deploy_requests')->eq('task_id', $this->task)->findOne();
+        $this->assertSame('error', $row['status'] ?? null);
+        $this->assertSame('backend_error', $row['error_code']);
+        $this->assertNull($row['sealed_values']);
+        $this->events((int) $row['id'], ['requested', 'finished']);
+    }
+
+    public function testTaskNotesNotifyAfterTheRequestCommits(): void
+    {
+        $notifications = [];
+        $this->container['dispatcher']->addListener(CommentModel::EVENT_CREATE, function ($event) use (&$notifications): void {
+            $notifications[] = [$event['comment']['comment'], $this->container['db']->getConnection()->inTransaction()];
+        });
+        $this->protectTarget();
+        $this->runRequest();
+
+        $comments = $this->comments();
+        $this->assertCount(2, $comments);
+        $this->assertSame([[$comments[0], false], [$comments[1], false]], $notifications);
+    }
+
+    public function testEndedNoteFailureLeavesTheSuccessfulEnvWriteCommitted(): void
+    {
+        $warnings = [];
+        $this->container['logger']->setLogger(new class ($warnings) extends AbstractLogger {
+            public function __construct(private array &$warnings)
+            {
+            }
+
+            public function getLevel(): string
+            {
+                return 'warning';
+            }
+
+            public function log($level, $message, array $context = []): void
+            {
+                $this->warnings[] = [$message, $context];
+            }
+        });
+        $transactionWasOpen = null;
+        $notes = $this->getMockBuilder(TaskNotes::class)->setConstructorArgs([$this->container])->onlyMethods(['ended'])->getMock();
+        $notes->expects($this->once())->method('ended')->willReturnCallback(function () use (&$transactionWasOpen): void {
+            $transactionWasOpen = $this->container['db']->getConnection()->inTransaction();
+            throw new RuntimeException(self::NEW);
+        });
+        $service = new RequestService($this->container, $notes);
+
+        $result = $service->env($this->users['member'], $this->task, $this->target, ['TOKEN' => self::NEW], []);
+        $id = $result['request_id'];
+        $this->assertSame('done', $result['status']);
+        $this->assertSame('done', $this->request($id)['status']);
+        $events = $this->events($id, ['requested', 'env_written']);
+        $this->assertFalse($transactionWasOpen);
+        $this->assertSame([['task_note_write_failed', []]], $warnings);
+        $this->assertNoSecrets([$result, $events, $this->comments(), $warnings]);
+    }
+
+    private function sealedValues(int $id): ?string
+    {
+        $blob = $this->request($id)['sealed_values'];
+        return is_resource($blob) ? stream_get_contents($blob) : $blob;
+    }
+
     private function service(): object
     {
         return $this->container['deployRequestService'];
@@ -336,11 +533,11 @@ final class RequestServiceTest extends Base
         return 'TOKEN='.self::OLD."\nKEEP=".self::KEEP."\nDROP=drop-private-value\n";
     }
 
-    private function assertEnvWrite(): void
+    private function assertEnvWrite(int $reads): void
     {
-        $this->assertSame(['/api/application.one', '/api/application.one', '/api/application.saveEnvironment'],
+        $this->assertSame([...array_fill(0, $reads, '/api/application.one'), '/api/application.saveEnvironment'],
             array_column($this->transport->requests, 1));
-        $write = $this->transport->requests[2][2];
+        $write = $this->transport->requests[$reads][2];
         $this->assertTrue($write['env'] === 'TOKEN='.self::NEW."\nKEEP=".self::KEEP."\n", 'The backend received the wrong env');
     }
 

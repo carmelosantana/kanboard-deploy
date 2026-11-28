@@ -12,6 +12,7 @@ use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
 use Kanboard\Plugin\Deploy\Model\SealError;
 use Kanboard\Plugin\Deploy\Model\TaskNotes;
 use Pimple\Container;
+use Throwable;
 
 final class RequestService
 {
@@ -22,10 +23,10 @@ final class RequestService
     private readonly Access $access;
     private readonly TaskNotes $notes;
 
-    public function __construct(private readonly Container $container)
+    public function __construct(private readonly Container $container, ?TaskNotes $notes = null)
     {
         $this->access = new Access($container);
-        $this->notes = new TaskNotes($container);
+        $this->notes = $notes ?? new TaskNotes($container);
     }
 
     public function run(int $userId, int $taskId, int $targetId, bool $redeploy): array
@@ -51,9 +52,10 @@ final class RequestService
         #[\SensitiveParameter] ?array $set = null,
         array $unset = [],
     ): array {
+        $notes = [];
         $result = $this->container['deployTargets']->withLock($targetId, function (?array $target) use (
-            $userId, $taskId, $targetId, $action, $set, $unset,
-        ): array|DomainException {
+            $userId, $taskId, $targetId, $action, $set, $unset, &$notes,
+        ): array|Throwable {
             $this->authorize($this->access->canRequest($userId, $taskId, $targetId));
             $snapshot = $this->snapshot($target);
             $protected = $snapshot['protected'];
@@ -70,11 +72,13 @@ final class RequestService
                 'expires_at' => $expiresAt,
             ];
             $backend = null;
+            $current = null;
             if ($set !== null) {
                 $fields['env_keys'] = json_encode(EnvDiff::keys($set, $unset), JSON_THROW_ON_ERROR);
                 try {
                     $backend = $this->backend($target);
-                    $fields['env_base_hash'] = EnvDiff::hash($backend->env($target));
+                    $current = $backend->env($target);
+                    $fields['env_base_hash'] = EnvDiff::hash($current);
                 } catch (BackendException|KeyUnavailable $e) {
                     throw $this->backendFailure($e);
                 }
@@ -84,7 +88,7 @@ final class RequestService
 
             $requests = $this->container['deployRequests'];
             $id = $requests->create($fields, ['target' => $snapshot]);
-            $this->notes->requested($taskId, $userId, $id, $action, $snapshot['label']);
+            $notes[] = fn () => $this->notes->requested($taskId, $userId, $id, $action, $snapshot['label']);
 
             if ($protected) {
                 if ($set !== null) {
@@ -97,22 +101,32 @@ final class RequestService
                 }
                 $url = $this->notes->approvalUrl($id);
                 $this->container['deployEvents']->append($id, $userId, 'gated', ['expires_at' => $expiresAt]);
-                $this->notes->gated($taskId, $userId, $id, $url);
+                $notes[] = fn () => $this->notes->gated($taskId, $userId, $id, $url);
 
                 return ['request_id' => $id, 'status' => $status, 'approve_url' => $url, 'expires_at' => $expiresAt];
             }
 
-            return $this->executeApproved($requests->getById($id), $target, $userId, $backend, $set);
+            return $this->executeApproved($requests->getById($id), $target, $userId, $notes, $backend, $set, $current);
         });
+
+        $this->publishNotes($notes);
 
         return $this->executionResult($result);
     }
 
-    public function execute(int $requestId, int $actorId): array
+    /**
+     * ApprovalService owns the outer transaction. An in_flight conflict occurs before
+     * any request write or backend call so it can roll back the approval to pending.
+     * If execution throws and supplies $afterCommit, commit the terminal transition
+     * before surfacing the exception. Invoke the callback after commit to publish task notes.
+     */
+    public function execute(int $requestId, int $actorId, ?Closure &$afterCommit = null): array
     {
+        $afterCommit = null;
+        $notes = [];
         $result = $this->withRequest($requestId, function (#[\SensitiveParameter] array $request, ?array $target) use (
-            $actorId,
-        ): array|DomainException {
+            $actorId, &$notes,
+        ): array|Throwable {
             $this->requireState($request, ['approved']);
             $this->authorize($this->access->canRequest($actorId, $request['task_id'], $request['target_id']));
             if ($request['expires_at'] !== null || (bool) $target['protected']) {
@@ -124,18 +138,26 @@ final class RequestService
                 throw new DomainException('own_request_only', self::NOT_PERMITTED);
             }
 
+            $this->checkInFlight($request['target_id']);
+
             // The mapping can change after ApprovalService's check and before we acquire the lock.
-            $requested = $this->container['deployEvents']->forRequest($request['id'])[0] ?? [];
-            $snapshot = json_decode($requested['data'] ?? '{}', true, flags: JSON_THROW_ON_ERROR)['target'] ?? [];
-            if (array_diff_assoc(array_diff_key($this->snapshot($target), ['label' => true]), $snapshot)) {
-                throw new DomainException('mapping_changed', self::CONFLICT);
+            $snapshot = [];
+            foreach ($this->container['deployEvents']->forRequest($request['id']) as $event) {
+                if ($event['event'] === 'requested') {
+                    $snapshot = json_decode($event['data'], true, flags: JSON_THROW_ON_ERROR)['target'] ?? [];
+                    break;
+                }
             }
-            if ($request['action'] !== 'env') {
-                $this->checkInFlight($request['target_id']);
+            if (array_diff_assoc(array_diff_key($this->snapshot($target), ['label' => true]), $snapshot)) {
+                $this->finish($request, 'refused', $actorId, $notes);
+
+                return new DomainException('mapping_changed', self::CONFLICT);
             }
 
-            return $this->executeApproved($request, $target, $actorId);
+            return $this->executeApproved($request, $target, $actorId, $notes);
         });
+
+        $this->publishNotes($notes, $afterCommit);
 
         return $this->executionResult($result);
     }
@@ -144,18 +166,21 @@ final class RequestService
         #[\SensitiveParameter] array $request,
         array $target,
         int $actorId,
+        array &$notes,
         ?BackendInterface $backend = null,
         #[\SensitiveParameter] ?array $set = null,
-    ): array|DomainException {
+        #[\SensitiveParameter] ?string $current = null,
+    ): array|Throwable {
         $id = (int) $request['id'];
         $requests = $this->container['deployRequests'];
+        $accepted = false;
         try {
             $backend ??= $this->backend($target);
             if ($request['action'] === 'env') {
-                $current = $backend->env($target);
+                $current ??= $backend->env($target);
                 if (EnvDiff::hash($current) !== $request['env_base_hash']) {
                     return $this->failExecution(
-                        $request, $actorId, 'stale_env', new DomainException('stale_env', self::CONFLICT),
+                        $request, $actorId, $notes, 'stale_env', new DomainException('stale_env', self::CONFLICT),
                     );
                 }
                 if ($set === null) {
@@ -169,7 +194,8 @@ final class RequestService
                 $keys = json_decode($request['env_keys'], true, flags: JSON_THROW_ON_ERROR);
                 $unset = array_keys(array_filter($keys, static fn (array $key): bool => $key['op'] === 'unset'));
                 $backend->setEnv($target, EnvDiff::apply($current, $set, $unset));
-                $this->finish($request, 'done', $actorId, eventData: ['keys' => array_keys($keys)]);
+                $accepted = true;
+                $this->finish($request, 'done', $actorId, $notes, eventData: ['keys' => array_keys($keys)]);
 
                 return ['request_id' => $id, 'status' => 'done'];
             }
@@ -179,6 +205,7 @@ final class RequestService
             } else {
                 $backend->deploy($target, $request['title_token']);
             }
+            $accepted = true;
             $requests->transition($id, 'queued', $actorId);
 
             return ['request_id' => $id, 'status' => 'queued'];
@@ -189,27 +216,35 @@ final class RequestService
                 default => 'backend_error',
             };
 
-            return $this->failExecution($request, $actorId, $errorCode, $this->backendFailure($e));
+            return $this->failExecution($request, $actorId, $notes, $errorCode, $this->backendFailure($e));
+        } catch (Throwable $e) {
+            if (!$accepted) {
+                throw $e;
+            }
+
+            return $this->failExecution($request, $actorId, $notes, 'backend_error', $e);
         }
     }
 
     private function failExecution(
         #[\SensitiveParameter] array $request,
         int $actorId,
+        array &$notes,
         string $errorCode,
-        DomainException $failure,
-    ): DomainException {
-        $this->finish($request, 'error', $actorId, ['error_code' => $errorCode], ['error_code' => $errorCode]);
+        Throwable $failure,
+    ): Throwable {
+        $this->finish($request, 'error', $actorId, $notes, ['error_code' => $errorCode], ['error_code' => $errorCode]);
 
-        // Commit the terminal state before surfacing the domain error to the caller.
+        // Return the failure so the lock owner can commit the terminal state.
         return $failure;
     }
 
     public function cancel(int $userId, int $requestId): array
     {
-        return $this->withRequest($requestId, function (#[\SensitiveParameter] array $request, ?array $target) use (
-            $userId, $requestId,
-        ): array {
+        $notes = [];
+        $result = $this->withRequest($requestId, function (#[\SensitiveParameter] array $request, ?array $target) use (
+            $userId, $requestId, &$notes,
+        ): array|Throwable {
             $this->authorize($this->access->canCancel($userId, $request));
             $this->requireState($request, ['queued', 'running']);
             $this->authorize($target === null || (int) $target['project_id'] !== (int) $request['project_id'] ? 'target' : null);
@@ -218,27 +253,41 @@ final class RequestService
             } catch (BackendException|KeyUnavailable $e) {
                 throw $this->backendFailure($e);
             }
-            $this->finish($request, 'cancelled', $userId, event: 'cancel_sent');
+            try {
+                $this->finish($request, 'cancelled', $userId, $notes, event: 'cancel_sent');
+            } catch (Throwable $e) {
+                return $this->failExecution($request, $userId, $notes, 'backend_error', $e);
+            }
 
             return ['request_id' => $requestId, 'status' => 'cancelled'];
         });
+        $this->publishNotes($notes);
+
+        return $this->executionResult($result);
     }
 
     public function withdraw(int $userId, int $requestId): array
     {
-        return $this->withRequest($requestId, function (#[\SensitiveParameter] array $request) use ($userId, $requestId): array {
+        $notes = [];
+        $result = $this->withRequest($requestId, function (#[\SensitiveParameter] array $request) use (
+            $userId, $requestId, &$notes,
+        ): array {
             $this->authorize($this->access->canWithdraw($userId, $request));
             $this->requireState($request, ['pending_approval']);
-            $this->finish($request, 'withdrawn', $userId);
+            $this->finish($request, 'withdrawn', $userId, $notes);
 
             return ['request_id' => $requestId, 'status' => 'withdrawn'];
         });
+        $this->publishNotes($notes);
+
+        return $result;
     }
 
     private function finish(
         #[\SensitiveParameter] array $request,
         string $status,
         int $actorId,
+        array &$notes,
         array $set = [],
         array $eventData = [],
         ?string $event = null,
@@ -246,7 +295,10 @@ final class RequestService
         $this->container['deployRequests']->transition(
             $request['id'], $status, $actorId, ['finished_at' => ($this->container['deployClock'])()] + $set, $eventData, $event,
         );
-        $this->notes->ended($request['task_id'], $actorId, $request['id'], $status, $request['remote_deployment_id']);
+        $taskId = (int) $request['task_id'];
+        $id = (int) $request['id'];
+        $runId = $request['remote_deployment_id'];
+        $notes[] = fn () => $this->notes->ended($taskId, $actorId, $id, $status, $runId);
     }
 
     private function backend(array $target): BackendInterface
@@ -323,9 +375,30 @@ final class RequestService
         }
     }
 
-    private function executionResult(array|DomainException $result): array
+    private function publishNotes(array $notes, ?Closure &$afterCommit = null): void
     {
-        if ($result instanceof DomainException) {
+        if ($notes === []) {
+            return;
+        }
+        $publish = function () use ($notes): void {
+            foreach ($notes as $write) {
+                try {
+                    $write();
+                } catch (Throwable) {
+                    $this->container['logger']->warning('task_note_write_failed');
+                }
+            }
+        };
+        if ($this->container['db']->getConnection()->inTransaction()) {
+            $afterCommit = $publish;
+        } else {
+            $publish();
+        }
+    }
+
+    private function executionResult(array|Throwable $result): array
+    {
+        if ($result instanceof Throwable) {
             throw $result;
         }
 

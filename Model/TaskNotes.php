@@ -2,11 +2,10 @@
 
 namespace Kanboard\Plugin\Deploy\Model;
 
-use Kanboard\Model\CommentModel;
 use Pimple\Container;
 use RuntimeException;
 
-final class TaskNotes
+class TaskNotes
 {
     public function __construct(private readonly Container $container)
     {
@@ -37,14 +36,10 @@ final class TaskNotes
 
     private function write(int $taskId, int $actorId, string $message): void
     {
-        $now = ($this->container['deployClock'])();
-        // Persist with the same clock and transaction as the corresponding request event.
-        $saved = $this->container['db']->table(CommentModel::TABLE)->persist([
+        $saved = $this->container['commentModel']->create([
             'task_id' => $taskId,
             'user_id' => $actorId,
             'comment' => str_replace(["\r", "\n"], ' ', $message),
-            'date_creation' => $now,
-            'date_modification' => $now,
         ]);
         if ($saved === false) {
             throw new RuntimeException('task_note_write_failed');

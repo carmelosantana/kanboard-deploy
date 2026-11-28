@@ -133,6 +133,7 @@ final class TargetModel
             $sqlite = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
             if ($sqlite) {
                 // SQLite has no row locks. Acquire its write lock before reading the target.
+                // P1 accepts holding that lock during backend calls.
                 $pdo->prepare('UPDATE '.self::TABLE.' SET id = id WHERE id = ?')->execute([$targetId]);
             }
             $statement = $pdo->prepare('SELECT * FROM '.self::TABLE.' WHERE id = ?'.($sqlite ? '' : ' FOR UPDATE'));

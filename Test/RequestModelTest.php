@@ -76,7 +76,7 @@ final class RequestModelTest extends Base
     {
         $transitions = [
             'pending_approval' => ['approved' => 'approved', 'expired' => 'expired', 'withdrawn' => 'withdrawn', 'refused' => 'refused'],
-            'approved' => ['queued' => 'submitted', 'done' => 'finished', 'error' => 'finished'],
+            'approved' => ['queued' => 'submitted', 'done' => 'finished', 'error' => 'finished', 'refused' => 'refused'],
             'queued' => ['running' => 'matched', 'done' => 'finished', 'error' => 'finished', 'cancelled' => 'finished'],
             'running' => ['done' => 'finished', 'error' => 'finished', 'cancelled' => 'finished'],
             'done' => [],
