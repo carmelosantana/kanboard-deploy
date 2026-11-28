@@ -4,6 +4,8 @@ namespace Kanboard\Plugin\Deploy\Service;
 
 use Closure;
 use Kanboard\Plugin\Deploy\Backend\BackendException;
+use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
+use Kanboard\Plugin\Deploy\Backend\Http\Transport;
 use Kanboard\Plugin\Deploy\Model\EnvDiff;
 use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
 use Kanboard\Plugin\Deploy\Model\Scrubber;
@@ -49,19 +51,30 @@ final class Follower
             }
 
             $id = (int) $candidate['id'];
-            $outcome = $this->container['deployTargets']->withLock(
-                (int) $candidate['target_id'],
-                function (?array $target) use ($id, $deadline, &$connections): Closure|false|null {
-                    // Approval, withdrawal and cancellation use the same target lock.
-                    $request = $this->container['deployRequests']->getById($id, forUpdate: true);
-                    if ($request === null) {
-                        return null;
-                    }
-                    unset($request['sealed_values']);
+            $targetId = (int) $candidate['target_id'];
+            try {
+                $outcome = $this->container['deployTargets']->withLock(
+                    $targetId,
+                    function (?array $target) use ($id, $deadline, &$connections): Closure|false|null {
+                        // Approval, withdrawal and cancellation use the same target lock.
+                        $request = $this->container['deployRequests']->getById($id, forUpdate: true);
+                        if ($request === null) {
+                            return null;
+                        }
+                        unset($request['sealed_values']);
 
-                    return $this->follow($request, $target, $deadline, $connections);
-                },
-            );
+                        return $this->follow($request, $target, $deadline, $connections);
+                    },
+                );
+            } catch (Throwable $e) {
+                $reason = $e instanceof BackendException ? $e->reason() : 'backend_error';
+                if (!$e instanceof BackendException) {
+                    $this->container['logger']->warning(get_class($e));
+                }
+                $this->recordFailure($targetId, $id, $reason);
+                $last = $id;
+                continue;
+            }
             if ($outcome === false) {
                 return $this->result('more', $cursor, $last);
             }
@@ -74,6 +87,28 @@ final class Follower
         }
 
         return $this->result('done', $cursor, 0);
+    }
+
+    private function recordFailure(int $targetId, int $requestId, string $reason): void
+    {
+        // The failed operation has rolled back. Serialize the deduplication with other request updates.
+        try {
+            $this->container['deployTargets']->withLock($targetId, function () use ($requestId, $reason): void {
+                $pdo = $this->container['db']->getConnection();
+                $statement = $pdo->prepare(
+                    "SELECT data FROM deploy_events WHERE request_id = ? AND event = 'status' ORDER BY id DESC LIMIT 1",
+                );
+                $statement->execute([$requestId]);
+                $data = $statement->fetchColumn();
+                $statement->closeCursor();
+                $previous = $data === false ? null : json_decode($data, true);
+                if (($previous['reason'] ?? null) !== $reason) {
+                    $this->container['deployEvents']->append($requestId, null, 'status', ['reason' => $reason]);
+                }
+            });
+        } catch (Throwable $e) {
+            $this->container['logger']->warning(get_class($e));
+        }
     }
 
     private function result(string $status, int $cursor, int $next): array
@@ -109,66 +144,80 @@ final class Follower
         $events = $this->container['deployEvents'];
         $matching = $request['remote_deployment_id'] === null;
 
-        try {
-            if ($target === null || (int) $target['project_id'] !== (int) $request['project_id']) {
-                throw new BackendException('target');
+        if ($target === null || (int) $target['project_id'] !== (int) $request['project_id']) {
+            throw new BackendException('target');
+        }
+        $connectionId = (int) $target['connection_id'];
+        $connection = $connections[$connectionId] ??= $this->connect($connectionId);
+        if (is_string($connection)) {
+            throw new BackendException($connection);
+        }
+        if ($clock() >= $deadline) {
+            return false;
+        }
+
+        [$backend, $key] = $connection;
+        $run = $matching
+            ? $backend->findRun($target, $request['title_token'])
+            : $backend->runById($target, $request['remote_deployment_id']);
+        if ($run === null) {
+            $now = $clock();
+            $submittedAt = max((int) $request['created_at'], (int) ($request['approved_at'] ?? 0));
+            $unmatched = $matching && $now - $submittedAt >= self::LOST_AFTER;
+            $missing = $request['status'] === 'running' && $request['started_at'] !== null
+                && $now - (int) $request['started_at'] > self::LOST_AFTER;
+            if ($unmatched || $missing) {
+                $commentId = null;
+                if (!$matching) {
+                    $commentId = '[redacted]';
+                    if ($now < $deadline) {
+                        try {
+                            $envValues = EnvDiff::values($backend->env($target));
+                            $commentId = Scrubber::scrub($request['remote_deployment_id'], $key->getValue(), $envValues);
+                        } catch (Throwable $e) {
+                            $this->container['logger']->warning(get_class($e));
+                        }
+                    }
+                }
+
+                return $this->finish($request, 'error', ['error_code' => 'lost_run'], ['reason' => 'lost_run'], $commentId);
             }
-            $connectionId = (int) $target['connection_id'];
-            $connection = $connections[$connectionId] ??= $this->connect($connectionId);
-            if (is_string($connection)) {
-                throw new BackendException($connection);
-            }
+
+            return null;
+        }
+
+        if (in_array($run->status, ['done', 'error', 'cancelled'], true)) {
+            // Complete the backend reads before recording any change to the request.
             if ($clock() >= $deadline) {
                 return false;
             }
-
-            [$backend, $key] = $connection;
-            $run = $matching
-                ? $backend->findRun($target, $request['title_token'])
-                : $backend->runById($target, $request['remote_deployment_id']);
-            if ($run === null) {
-                if ($matching && $clock() - (int) $request['created_at'] >= self::LOST_AFTER) {
-                    return $this->finish($request, 'error', ['error_code' => 'lost_run'], ['reason' => 'lost_run']);
-                }
-
-                return null;
+            $envValues = EnvDiff::values($backend->env($target));
+            if ($clock() >= $deadline) {
+                return false;
             }
-
-            if (in_array($run->status, ['done', 'error', 'cancelled'], true)) {
-                // Complete the backend reads before recording any change to the request.
-                if ($clock() >= $deadline) {
-                    return false;
-                }
-                $envValues = EnvDiff::values($backend->env($target));
-                if ($clock() >= $deadline) {
-                    return false;
-                }
-                $log = Scrubber::scrub($backend->log($run->id, self::LOG_TAIL), $key->getValue(), $envValues);
-                $commentId = Scrubber::scrub($run->id, $key->getValue(), $envValues);
-                if ($matching) {
-                    $events->append($id, null, 'matched');
-                }
-
-                return $this->finish(
-                    $request, $run->status, ['remote_deployment_id' => $run->id, 'log_tail' => $log],
-                    ['status' => $run->status], $commentId,
-                );
-            }
-
-            if ($request['status'] === 'queued' && $run->status === 'running') {
-                $requests->transition(
-                    $id, 'running', null, ['remote_deployment_id' => $run->id, 'started_at' => $clock()],
-                    ['status' => 'running'], $matching ? 'matched' : 'status',
-                );
-            } elseif ($matching) {
-                // Dokploy can report an unrecognized state before it reports running.
-                $pdo = $this->container['db']->getConnection();
-                $statement = $pdo->prepare('UPDATE deploy_requests SET remote_deployment_id = ? WHERE id = ?');
-                $statement->execute([$run->id, $id]);
+            $log = Scrubber::scrub($backend->log($run->id, self::LOG_TAIL), $key->getValue(), $envValues);
+            $commentId = Scrubber::scrub($run->id, $key->getValue(), $envValues);
+            if ($matching) {
                 $events->append($id, null, 'matched');
             }
-        } catch (BackendException $e) {
-            $events->append($id, null, 'status', ['reason' => $e->reason()]);
+
+            return $this->finish(
+                $request, $run->status, ['remote_deployment_id' => $run->id, 'log_tail' => $log],
+                ['status' => $run->status], $commentId,
+            );
+        }
+
+        if ($request['status'] === 'queued' && $run->status === 'running') {
+            $requests->transition(
+                $id, 'running', null, ['remote_deployment_id' => $run->id, 'started_at' => $clock()],
+                ['status' => 'running'], $matching ? 'matched' : 'status',
+            );
+        } elseif ($matching) {
+            // Dokploy can report an unrecognized state before it reports running.
+            $pdo = $this->container['db']->getConnection();
+            $statement = $pdo->prepare('UPDATE deploy_requests SET remote_deployment_id = ? WHERE id = ?');
+            $statement->execute([$run->id, $id]);
+            $events->append($id, null, 'matched');
         }
 
         return null;
@@ -183,14 +232,47 @@ final class Follower
 
         try {
             $key = $this->container['deployKeySource']->key($connection['vault_ref'], 'deploy:follow');
-            $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
+            $transport = ($this->container['deployFollowTransport'])($connection);
+            $backend = (new BackendRegistry($this->memoizeDeployments($transport)))
+                ->get($connection['backend'], $connection, $key);
 
             return [$backend, new SensitiveParameterValue($key)];
         } catch (KeyUnavailable) {
             return 'key_unavailable';
         } catch (BackendException $e) {
             return $e->reason();
+        } catch (Throwable $e) {
+            $this->container['logger']->warning(get_class($e));
+            return 'backend_error';
         }
+    }
+
+    private function memoizeDeployments(Transport $transport): Transport
+    {
+        // Each connection gets a fresh transport wrapper on every tick.
+        return new class ($transport) implements Transport {
+            private array $listings = [];
+
+            public function __construct(private readonly Transport $transport)
+            {
+            }
+
+            public function get(string $url, array $query, #[\SensitiveParameter] string $key): mixed
+            {
+                if (!str_ends_with($url, '/api/deployment.all') && !str_ends_with($url, '/api/deployment.allByCompose')) {
+                    return $this->transport->get($url, $query, $key);
+                }
+
+                $listing = serialize([$url, $query]);
+
+                return $this->listings[$listing] ??= $this->transport->get($url, $query, $key);
+            }
+
+            public function post(string $url, array $body, #[\SensitiveParameter] string $key): mixed
+            {
+                return $this->transport->post($url, $body, $key);
+            }
+        };
     }
 
     private function finish(

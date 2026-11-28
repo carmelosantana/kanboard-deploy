@@ -2,8 +2,6 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
-use Kanboard\Plugin\Deploy\Backend\BackendInterface;
-use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
 use Kanboard\Plugin\Deploy\Service\Follower;
 use KanboardTests\units\Base;
@@ -25,7 +23,7 @@ final class FollowerTest extends Base
     private int $target;
     private FakeTransport $transport;
     private object $keySource;
-    private object $registry;
+    private array $backendConnections = [];
 
     protected function setUp(): void
     {
@@ -51,22 +49,12 @@ final class FollowerTest extends Base
                 return $this->key;
             }
         };
-        $this->registry = new class (new BackendRegistry($this->transport)) {
-            public array $connections = [];
-
-            public function __construct(private readonly BackendRegistry $registry)
-            {
-            }
-
-            public function get(string $name, array $connection, #[\SensitiveParameter] string $key): BackendInterface
-            {
-                $this->connections[] = (int) $connection['id'];
-
-                return $this->registry->get($name, $connection, $key);
-            }
-        };
         $this->container['deployKeySource'] = $this->keySource;
-        $this->container['deployBackends'] = $this->registry;
+        $this->container['deployFollowTransport'] = $this->container->protect(function (array $connection): FakeTransport {
+            $this->backendConnections[] = (int) $connection['id'];
+
+            return $this->transport;
+        });
 
         $this->task = $this->container['taskCreationModel']->create(['title' => 'Deploy', 'project_id' => $this->project]);
         $this->connection = $this->connection('vault://1/key');
@@ -124,6 +112,58 @@ final class FollowerTest extends Base
         $this->assertSame($this->now, (int) $row['finished_at']);
         $this->events($id, ['requested', 'submitted', 'lost_run']);
         $this->assertSame(["Deploy: request $id error"], $this->comments());
+    }
+
+    public function testUnmatchedApprovedRunTimesOutFromSubmission(): void
+    {
+        $requests = $this->container['deployRequests'];
+        $id = $requests->create([
+            'task_id' => $this->task, 'project_id' => $this->project, 'target_id' => $this->target,
+            'requested_by' => $this->users['member'], 'via' => 'web', 'action' => 'deploy',
+            'status' => 'pending_approval', 'expires_at' => self::NOW + 86400,
+        ]);
+        $this->now = self::NOW + 3600;
+        $requests->transition($id, 'approved', $this->users['admin'], ['approved_at' => $this->now]);
+        $requests->transition($id, 'queued', $this->users['admin']);
+        $this->transport->replies['/api/deployment.all'] = [];
+
+        foreach ([3601, 4199] as $elapsed) {
+            $this->now = self::NOW + $elapsed;
+            $this->assertSame('done', $this->tick());
+            $this->assertSame('queued', $this->request($id)['status']);
+        }
+
+        ++$this->now;
+        $this->assertSame('done', $this->tick());
+        $this->assertSame('error', $this->request($id)['status']);
+        $this->assertSame('lost_run', $this->request($id)['error_code']);
+        $this->events($id, ['requested', 'approved', 'submitted', 'lost_run']);
+    }
+
+    public function testMissingRunningDeploymentTimesOutAfterTenMinutesFromStart(): void
+    {
+        $id = $this->queued();
+        $this->now += 3600;
+        $this->container['deployRequests']->transition($id, 'running', null, [
+            'remote_deployment_id' => 'remote-run', 'started_at' => $this->now,
+        ]);
+        $this->transport->replies['/api/deployment.all'] = [];
+        $this->transport->replies['/api/application.one'] = ['env' => null];
+
+        $this->now += 600;
+        $this->assertSame('done', $this->tick());
+        $this->assertSame('running', $this->request($id)['status']);
+
+        ++$this->now;
+        $this->assertSame('done', $this->tick());
+        $row = $this->request($id);
+        $this->assertSame('error', $row['status']);
+        $this->assertSame('lost_run', $row['error_code']);
+        $this->assertSame($this->now, (int) $row['finished_at']);
+        $this->assertNull($row['log_tail']);
+        $this->assertNotContains('/api/deployment.readLogs', array_column($this->transport->requests, 1));
+        $this->events($id, ['requested', 'submitted', 'matched', 'lost_run']);
+        $this->assertSame(["Deploy: request $id error, Dokploy run remote-run"], $this->comments());
     }
 
     /** @dataProvider endStates */
@@ -220,7 +260,55 @@ final class FollowerTest extends Base
         $this->assertSame('running', $this->request($next)['status']);
         $this->assertSame('running', $this->request($other)['status']);
         $this->assertSame([['vault://1/key', 'deploy:follow'], ['vault://2/key', 'deploy:follow']], $this->keySource->reads);
-        $this->assertSame([$this->connection, $otherConnection], $this->registry->connections);
+        $this->assertSame([$this->connection, $otherConnection], $this->backendConnections);
+    }
+
+    public function testUnexpectedFailureDoesNotStopLaterRequests(): void
+    {
+        $failed = $this->queued($this->target($this->connection, 'bogus', 'bad-target'));
+        $next = $this->queued();
+        $this->transport->replies['/api/deployment.all'] = [
+            $this->remote('remote-run', $this->request($next)['title_token'], 'running'),
+        ];
+
+        $this->assertSame('done', $this->tick());
+        $this->assertSame('queued', $this->request($failed)['status']);
+        $events = $this->events($failed, ['requested', 'submitted', 'status']);
+        $this->assertSame(['reason' => 'backend_error'], json_decode(end($events)['data'], true));
+        $this->assertSame('running', $this->request($next)['status']);
+    }
+
+    public function testRepeatedFailureIsRetriedWithoutDuplicatingTheStatusEvent(): void
+    {
+        $id = $this->queued();
+        $this->transport->replies['/api/deployment.all'] = 'bad response';
+
+        $this->assertSame('done', $this->tick());
+        $this->assertSame('done', $this->tick());
+        $this->assertSame('queued', $this->request($id)['status']);
+        $events = $this->events($id, ['requested', 'submitted', 'status']);
+        $this->assertSame(['reason' => 'bad_response'], json_decode(end($events)['data'], true));
+        $this->assertSame(['/api/deployment.all', '/api/deployment.all'], array_column($this->transport->requests, 1));
+    }
+
+    public function testSharesTheDeploymentListWithinATickAndRefreshesItOnTheNextTick(): void
+    {
+        $first = $this->queued();
+        $second = $this->queued();
+        $this->transport->replies['/api/deployment.all'] = [
+            $this->remote('first-run', $this->request($first)['title_token'], 'running'),
+        ];
+
+        $this->assertSame('done', $this->tick());
+        $this->assertSame('running', $this->request($first)['status']);
+        $this->assertSame('queued', $this->request($second)['status']);
+        $this->assertSame(['/api/deployment.all'], array_column($this->transport->requests, 1));
+
+        $this->transport->replies['/api/deployment.all'][] =
+            $this->remote('second-run', $this->request($second)['title_token'], 'running');
+        $this->assertSame('done', $this->tick());
+        $this->assertSame('running', $this->request($second)['status']);
+        $this->assertSame(['/api/deployment.all', '/api/deployment.all'], array_column($this->transport->requests, 1));
     }
 
     public function testUnavailableKeyIsTriedOnlyOncePerConnectionAndNeverFallsBack(): void
@@ -236,7 +324,7 @@ final class FollowerTest extends Base
             $this->assertSame(['reason' => 'key_unavailable'], json_decode(end($events)['data'], true));
         }
         $this->assertSame([['vault://1/key', 'deploy:follow']], $this->keySource->reads);
-        $this->assertSame([], $this->registry->connections);
+        $this->assertSame([], $this->backendConnections);
         $this->assertSame([], $this->transport->requests);
     }
 

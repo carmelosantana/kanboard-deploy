@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Deploy;
 
 use Kanboard\Core\Plugin\Base;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
+use Kanboard\Plugin\Deploy\Backend\Http\StreamTransport;
 use Kanboard\Plugin\Deploy\Console\CheckCommand;
 use Kanboard\Plugin\Deploy\Model\AgentCheck;
 use Kanboard\Plugin\Deploy\Model\ConnectionModel;
@@ -29,6 +30,12 @@ class Plugin extends Base
         }
         if (! isset($this->container['deployBackends'])) {
             $this->container['deployBackends'] = static fn (): BackendRegistry => new BackendRegistry();
+        }
+        if (! isset($this->container['deployFollowTransport'])) {
+            $this->container['deployFollowTransport'] = $this->container->protect(
+                static fn (array $connection): StreamTransport =>
+                    new StreamTransport(in_array($connection['allow_private'] ?? false, [true, 1, '1'], true)),
+            );
         }
         if (! isset($this->container['deployKeySource'])) {
             $this->container['deployKeySource'] = static fn ($container): KeySource => new KeySource($container);
