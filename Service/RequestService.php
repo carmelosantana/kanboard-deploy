@@ -138,7 +138,9 @@ final class RequestService
                 throw new DomainException('own_request_only', self::NOT_PERMITTED);
             }
 
-            $this->checkInFlight($request['target_id']);
+            if ($request['action'] !== 'env') {
+                $this->checkInFlight($request['target_id']);
+            }
 
             // The mapping can change after ApprovalService's check and before we acquire the lock.
             $snapshot = [];
@@ -157,7 +159,7 @@ final class RequestService
             return $this->executeApproved($request, $target, $actorId, $notes);
         });
 
-        $this->publishNotes($notes, $afterCommit);
+        $afterCommit = $this->publishNotes($notes, func_num_args() === 3);
 
         return $this->executionResult($result);
     }
@@ -375,10 +377,10 @@ final class RequestService
         }
     }
 
-    private function publishNotes(array $notes, ?Closure &$afterCommit = null): void
+    private function publishNotes(array $notes, bool $canDefer = false): ?Closure
     {
         if ($notes === []) {
-            return;
+            return null;
         }
         $publish = function () use ($notes): void {
             foreach ($notes as $write) {
@@ -390,10 +392,15 @@ final class RequestService
             }
         };
         if ($this->container['db']->getConnection()->inTransaction()) {
-            $afterCommit = $publish;
-        } else {
-            $publish();
+            if ($canDefer) {
+                return $publish;
+            }
+            $this->container['logger']->warning('task_notes_deferred_without_callback');
+            return null;
         }
+        $publish();
+
+        return null;
     }
 
     private function executionResult(array|Throwable $result): array

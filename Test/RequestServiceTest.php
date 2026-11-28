@@ -185,6 +185,25 @@ final class RequestServiceTest extends Base
         $this->assertNoSecrets([$result, $this->events($id, ['requested', 'gated', 'approved', 'env_written']), $this->comments()], $blob);
     }
 
+    public function testApprovedEnvExecutesAlongsideAQueuedDeploy(): void
+    {
+        $this->protectTarget();
+        $id = $this->envRequest()['request_id'];
+        $deployId = $this->runRequest()['request_id'];
+        $this->approveForExecution($deployId);
+        $this->container['deployRequests']->transition($deployId, 'queued', $this->users['manager']);
+        $this->approveForExecution($id);
+
+        $result = $this->service()->execute($id, $this->users['manager']);
+
+        $this->assertSame(['request_id' => $id, 'status' => 'done'], $result);
+        $this->assertSame('done', $this->request($id)['status']);
+        $this->assertNull($this->request($id)['sealed_values']);
+        $this->assertSame('queued', $this->request($deployId)['status']);
+        $this->assertEnvWrite(2);
+        $this->events($id, ['requested', 'gated', 'approved', 'env_written']);
+    }
+
     /** @dataProvider executionFailures */
     public function testExecuteFailsClosed(string $failure, string $category, string $reason): void
     {
@@ -290,9 +309,7 @@ final class RequestServiceTest extends Base
     public function testExecuteLeavesApprovalForTheOuterTransactionToRollBackOnInFlightConflict(): void
     {
         $this->protectTarget();
-        $id = $this->envRequest()['request_id'];
-        $blob = $this->sealedValues($id);
-        $this->assertTrue(is_string($blob) && $blob !== '');
+        $id = $this->runRequest()['request_id'];
         $pendingSibling = $this->runRequest()['request_id'];
         $this->approveForExecution($pendingSibling);
         $this->container['deployRequests']->transition($pendingSibling, 'queued', $this->users['manager']);
@@ -312,7 +329,6 @@ final class RequestServiceTest extends Base
 
         $this->assertSame('pending_approval', $this->request($id)['status']);
         $this->assertNull($this->request($id)['approved_by']);
-        $this->assertTrue($this->sealedValues($id) === $blob, 'The pending seal changed');
         $this->events($id, ['requested', 'gated']);
         $this->assertSame([], $this->transport->requests);
         $this->assertSame([], $this->keySource->reads);
@@ -418,24 +434,31 @@ final class RequestServiceTest extends Base
         $this->assertSame([[$comments[0], false], [$comments[1], false]], $notifications);
     }
 
+    public function testExecuteWarnsWhenAnOuterTransactionHasNoNoteCallback(): void
+    {
+        $this->protectTarget();
+        $id = $this->envRequest()['request_id'];
+        $comments = $this->comments();
+        $warnings = [];
+        $this->captureWarnings($warnings);
+
+        $pdo = $this->container['db']->getConnection();
+        $pdo->beginTransaction();
+        try {
+            $this->approveForExecution($id);
+            $result = $this->service()->execute($id, $this->users['manager']);
+            $this->assertSame(['request_id' => $id, 'status' => 'done'], $result);
+            $this->assertSame($comments, $this->comments());
+            $this->assertSame([['warning', 'task_notes_deferred_without_callback', []]], $warnings);
+        } finally {
+            $pdo->rollBack();
+        }
+    }
+
     public function testEndedNoteFailureLeavesTheSuccessfulEnvWriteCommitted(): void
     {
         $warnings = [];
-        $this->container['logger']->setLogger(new class ($warnings) extends AbstractLogger {
-            public function __construct(private array &$warnings)
-            {
-            }
-
-            public function getLevel(): string
-            {
-                return 'warning';
-            }
-
-            public function log($level, $message, array $context = []): void
-            {
-                $this->warnings[] = [$message, $context];
-            }
-        });
+        $this->captureWarnings($warnings);
         $transactionWasOpen = null;
         $notes = $this->getMockBuilder(TaskNotes::class)->setConstructorArgs([$this->container])->onlyMethods(['ended'])->getMock();
         $notes->expects($this->once())->method('ended')->willReturnCallback(function () use (&$transactionWasOpen): void {
@@ -450,8 +473,27 @@ final class RequestServiceTest extends Base
         $this->assertSame('done', $this->request($id)['status']);
         $events = $this->events($id, ['requested', 'env_written']);
         $this->assertFalse($transactionWasOpen);
-        $this->assertSame([['task_note_write_failed', []]], $warnings);
+        $this->assertSame([['warning', 'task_note_write_failed', []]], $warnings);
         $this->assertNoSecrets([$result, $events, $this->comments(), $warnings]);
+    }
+
+    private function captureWarnings(array &$warnings): void
+    {
+        $this->container['logger']->setLogger(new class ($warnings) extends AbstractLogger {
+            public function __construct(private array &$warnings)
+            {
+            }
+
+            public function getLevel(): string
+            {
+                return 'warning';
+            }
+
+            public function log($level, $message, array $context = []): void
+            {
+                $this->warnings[] = [$level, $message, $context];
+            }
+        });
     }
 
     private function sealedValues(int $id): ?string
