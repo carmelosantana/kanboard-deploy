@@ -88,4 +88,23 @@ final class EnvDiffTest extends TestCase
 
         $this->assertCount(100, EnvDiff::keys($set, []));
     }
+
+    public function testUnsetLimitCountsDistinctKeys(): void
+    {
+        $this->assertSame(
+            ['KEY' => ['op' => 'unset', 'sha256' => null]],
+            EnvDiff::keys([], array_fill(0, 101, 'KEY')),
+        );
+    }
+
+    public function testValuesIncludeQuotedAndUnquotedAssignments(): void
+    {
+        $current = "# IGNORED=comment-fixture\nTOKEN=\"double-fixture\"\nTOKEN='single-fixture'\n"
+            ."UNPAIRED='literal-fixture\"\nPLAIN=plain-fixture";
+
+        $this->assertTrue(EnvDiff::values($current) === [
+            '"double-fixture"', 'double-fixture', "'single-fixture'", 'single-fixture',
+            "'literal-fixture\"", 'plain-fixture',
+        ], 'Unexpected values for log redaction');
+    }
 }

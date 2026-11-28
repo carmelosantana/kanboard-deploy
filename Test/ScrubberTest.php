@@ -2,6 +2,7 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
+use Kanboard\Plugin\Deploy\Model\EnvDiff;
 use Kanboard\Plugin\Deploy\Model\Scrubber;
 use PHPUnit\Framework\TestCase;
 
@@ -46,5 +47,30 @@ final class ScrubberTest extends TestCase
         $kept = "\r\n".implode("\r\n", range(4, 202))."\r\n";
         $this->assertSame($kept, Scrubber::scrub("1\r\n2\r\n".$kept, '', []));
         $this->assertSame('', Scrubber::scrub('', '', []));
+    }
+
+    public function testPercentEscapesMatchMixedHexCaseInKeysAndEnvValues(): void
+    {
+        $key = 'fixture/key:é';
+        $values = ['fixture /:é', 'abcdef /'];
+        $log = 'fixture%2fkey%3A%C3%a9 | fixture%20%2F%3a%c3%A9 | fixture+%2f%3A%c3%a9'
+            .' | FIXTURE%2fkey%3A%C3%a9 | untouched%2f | %abcdef%20%2f';
+
+        $this->assertTrue(
+            Scrubber::scrub($log, $key, $values) === '[redacted] | [redacted] | [redacted]'
+                .' | FIXTURE%2fkey%3A%C3%a9 | untouched%2f | %[redacted]',
+            'Incorrect percent-escape matching',
+        );
+    }
+
+    public function testQuotedEnvValuesAreScrubbedInBothForms(): void
+    {
+        $values = EnvDiff::values("TOKEN='quoted-fixture'\nFLAG=true");
+
+        $this->assertTrue(
+            Scrubber::scrub("quoted-fixture | 'quoted-fixture' | true", '', $values)
+                === '[redacted] | [redacted] | true',
+            'Quoted env redaction left a value or removed the short flag',
+        );
     }
 }

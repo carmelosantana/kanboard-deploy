@@ -94,25 +94,42 @@ final class EnvDiff
         return hash('sha256', $current);
     }
 
+    /** @return list<string> */
+    public static function values(#[\SensitiveParameter] string $current): array
+    {
+        // Shadowed assignments can still occur in logs.
+        [, , , $assignments] = self::scan($current);
+        $values = [];
+        foreach ($assignments as $value) {
+            $values[] = $value;
+            if (strlen($value) >= 2 && ($value[0] === '"' || $value[0] === "'") && $value[0] === $value[-1]) {
+                $values[] = substr($value, 1, -1);
+            }
+        }
+
+        return $values;
+    }
+
     private static function scan(#[\SensitiveParameter] string $current): array
     {
         $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $current, -1, PREG_SPLIT_NO_EMPTY);
         $values = [];
         $positions = [];
+        $assignments = [];
         foreach ($lines as $position => $line) {
             if (preg_match('/\A('.self::KEY.')=([^\r\n]*)/', $line, $match)) {
                 $values[$match[1]] = $match[2];
                 $positions[$match[1]][] = $position;
+                $assignments[] = $match[2];
             }
         }
 
-        return [$lines, $values, $positions];
+        return [$lines, $values, $positions, $assignments];
     }
 
     private static function validate(#[\SensitiveParameter] array $set, array $unset): void
     {
-        $count = count($set) + count($unset);
-        if ($count < 1 || $count > 100) {
+        if ($set === [] && $unset === []) {
             throw new InvalidArgumentException('bad_env');
         }
 
@@ -125,10 +142,15 @@ final class EnvDiff
                 throw new InvalidArgumentException('bad_env');
             }
         }
+        $distinctUnset = [];
         foreach ($unset as $key) {
             if (! is_string($key) || ! preg_match($keyPattern, $key) || array_key_exists($key, $set)) {
                 throw new InvalidArgumentException('bad_env');
             }
+            $distinctUnset[$key] = true;
+        }
+        if (count($set) + count($distinctUnset) > 100) {
+            throw new InvalidArgumentException('bad_env');
         }
     }
 }

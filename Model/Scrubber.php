@@ -9,39 +9,92 @@ final class Scrubber
         #[\SensitiveParameter] string $key,
         #[\SensitiveParameter] array $knownValues,
     ): string {
-        $replacements = [];
+        $secrets = [];
         if ($key !== '') {
-            self::addVariants($replacements, $key);
+            $secrets[] = $key;
         }
         foreach ($knownValues as $value) {
             if (is_string($value) && mb_strlen($value, 'UTF-8') > 5) {
-                self::addVariants($replacements, $value);
+                $secrets[] = $value;
             }
         }
 
-        // strtr prefers longer matches and does not scan the replacement text.
-        $log = strtr(self::stripAnsi($log), $replacements);
+        $log = self::redact(self::stripAnsi($log), $secrets);
         $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
 
         return implode('', array_slice($lines, -200));
     }
 
-    private static function addVariants(
-        #[\SensitiveParameter] array &$replacements,
+    private static function redact(
+        #[\SensitiveParameter] string $log,
+        #[\SensitiveParameter] array $secrets,
+    ): string {
+        $matches = [];
+        foreach (array_unique($secrets) as $secret) {
+            foreach (self::literalVariants($secret) as $variant) {
+                self::findMatches($matches, $log, self::stripAnsi($variant));
+            }
+            foreach (array_unique([rawurlencode($secret), urlencode($secret)]) as $variant) {
+                if ($variant !== $secret) {
+                    self::findMatches($matches, $log, $variant, true);
+                }
+            }
+        }
+
+        // Merge overlapping matches so no portion of either secret survives.
+        ksort($matches);
+        $result = '';
+        $cursor = 0;
+        foreach ($matches as $start => $end) {
+            if ($start >= $cursor) {
+                $result .= substr($log, $cursor, $start - $cursor).'[redacted]';
+            }
+            $cursor = max($cursor, $end);
+        }
+
+        return $result.substr($log, $cursor);
+    }
+
+    private static function literalVariants(
         #[\SensitiveParameter] string $secret,
-    ): void {
-        $variants = [$secret, rawurlencode($secret), urlencode($secret)];
+    ): array {
+        $variants = [$secret];
         foreach ([0, JSON_UNESCAPED_SLASHES, JSON_UNESCAPED_UNICODE, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE] as $flags) {
             $json = json_encode($secret, $flags);
             if ($json !== false) {
                 $variants[] = substr($json, 1, -1);
             }
         }
-        foreach ($variants as $variant) {
-            $variant = self::stripAnsi($variant);
-            if ($variant !== '') {
-                $replacements[$variant] = '[redacted]';
+        return array_unique($variants);
+    }
+
+    private static function findMatches(
+        array &$matches,
+        #[\SensitiveParameter] string $log,
+        #[\SensitiveParameter] string $variant,
+        bool $urlEncoded = false,
+    ): void {
+        if ($variant === '') {
+            return;
+        }
+
+        $length = strlen($variant);
+        $firstEscape = $urlEncoded ? strpos($variant, '%') : false;
+        $prefix = $firstEscape === false ? $variant : substr($variant, 0, $firstEscape + 1);
+        $offset = 0;
+        while (($start = strpos($log, $prefix, $offset)) !== false) {
+            $offset = $start + 1;
+            if ($firstEscape !== false) {
+                $candidate = preg_replace_callback(
+                    '/%[0-9a-fA-F]{2}/',
+                    static fn (array $match): string => strtoupper($match[0]),
+                    substr($log, $start, $length),
+                );
+                if ($candidate !== $variant) {
+                    continue;
+                }
             }
+            $matches[$start] = max($matches[$start] ?? 0, $start + $length);
         }
     }
 
