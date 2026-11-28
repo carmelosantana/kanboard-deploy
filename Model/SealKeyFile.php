@@ -2,9 +2,9 @@
 
 namespace Kanboard\Plugin\Deploy\Model;
 
-use RuntimeException;
 use Throwable;
 
+/** File-backed secretbox operations. Sealer binds the request ID in the plaintext. */
 final class SealKeyFile
 {
     private const KEY_BYTES = 32;
@@ -28,8 +28,32 @@ final class SealKeyFile
             || $directory === $data || str_starts_with($directory, rtrim($data, '/').'/');
     }
 
-    /** @internal The callback may use the key for one operation. */
-    public function withKey(bool $create, callable $operation): mixed
+    public function seal(int $requestId, #[\SensitiveParameter] string $plaintext): string
+    {
+        return $this->withKey(true, static function (#[\SensitiveParameter] string $key) use ($plaintext): string {
+            $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+            return $nonce.sodium_crypto_secretbox($plaintext, $nonce, $key);
+        });
+    }
+
+    public function open(int $requestId, #[\SensitiveParameter] string $blob): string
+    {
+        if (! function_exists('sodium_crypto_secretbox_open')
+            || strlen($blob) < SODIUM_CRYPTO_SECRETBOX_NONCEBYTES + SODIUM_CRYPTO_SECRETBOX_MACBYTES) {
+            throw new SealError('bad_seal');
+        }
+
+        return $this->withKey(false, static function (#[\SensitiveParameter] string $key) use ($blob): string {
+            $nonceBytes = SODIUM_CRYPTO_SECRETBOX_NONCEBYTES;
+            $plaintext = sodium_crypto_secretbox_open(substr($blob, $nonceBytes), substr($blob, 0, $nonceBytes), $key);
+            if ($plaintext === false) {
+                throw new SealError('bad_seal');
+            }
+            return $plaintext;
+        });
+    }
+
+    private function withKey(bool $create, callable $operation): string
     {
         try {
             $key = $this->read($create);
@@ -39,6 +63,8 @@ final class SealKeyFile
 
         try {
             return $operation($key);
+        } catch (Throwable) {
+            throw new SealError('bad_seal');
         } finally {
             sodium_memzero($key);
         }
@@ -173,8 +199,4 @@ final class SealKeyFile
 
         return rtrim($resolved, '/').$suffix ?: '/';
     }
-}
-
-final class SealError extends RuntimeException
-{
 }

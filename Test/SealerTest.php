@@ -6,6 +6,8 @@ use Kanboard\Plugin\Deploy\Model\SealError;
 use Kanboard\Plugin\Deploy\Model\SealKeyFile;
 use Kanboard\Plugin\Deploy\Model\Sealer;
 use KanboardTests\units\Base;
+use ReflectionClass;
+use ReflectionMethod;
 
 require_once __DIR__.'/DeployHarness.php';
 
@@ -84,12 +86,19 @@ final class SealerTest extends Base
         }
     }
 
+    public function testKeyFileExposesOnlySealingOperationsAndPathCheck(): void
+    {
+        $methods = (new ReflectionClass(SealKeyFile::class))->getMethods(ReflectionMethod::IS_PUBLIC);
+        $names = array_map(static fn (ReflectionMethod $method): string => $method->getName(), $methods);
+        $this->assertEqualsCanonicalizing(['__construct', 'underDataDir', 'seal', 'open'], $names);
+    }
+
     /** @dataProvider unsafeFiles */
     public function testUnsafeKeyFilesAreRefused(int $mode, int $length, bool $link, bool $foreignOwner): void
     {
         mkdir(dirname($this->path), 0700);
         $original = $link ? $this->dir.'/original.key' : $this->path;
-        $bytes = substr(self::KEY, 0, $length);
+        $bytes = substr(self::KEY."\x01", 0, $length);
         file_put_contents($original, $bytes);
         chmod($original, $mode);
         if ($link) {
@@ -112,8 +121,21 @@ final class SealerTest extends Base
             'world readable' => [0604, 32, false, false],
             'symlink' => [0600, 32, true, false],
             'short key' => [0600, 31, false, false],
+            'oversized key' => [0600, 33, false, false],
             'foreign owner' => [0600, 32, false, true],
         ];
+    }
+
+    public function testExistingPublicKeyDirectoryIsRefused(): void
+    {
+        $directory = dirname($this->path);
+        mkdir($directory, 0700);
+        chmod($directory, 0755);
+        $sealer = new Sealer(new SealKeyFile($this->path));
+
+        $this->assertSealError('key_file_unsafe', fn () => $sealer->seal(17, self::VALUES));
+        $this->assertFileDoesNotExist($this->path);
+        $this->assertSame(0755, fileperms($directory) & 0777);
     }
 
     public function testRoundTripBindsTheRequestAndRejectsTampering(): void
@@ -133,6 +155,19 @@ final class SealerTest extends Base
 
         $blob[strlen($blob) - 1] = $blob[strlen($blob) - 1] ^ "\x01";
         $this->assertSealError('bad_seal', fn () => $sealer->open(17, $blob));
+    }
+
+    public function testSealerEncodesJsonAndReadsExistingPayloads(): void
+    {
+        $keyFile = new SealKeyFile($this->path);
+        $sealer = new Sealer($keyFile);
+        $values = ['TOKEN' => self::VALUES['TOKEN']];
+        $blob = $sealer->seal(17, $values);
+
+        $this->assertTrue($keyFile->open(17, $blob) === '17:'.json_encode($values), 'Unexpected sealed payload format');
+
+        $legacyBlob = $keyFile->seal(17, '17:'.serialize($values));
+        $this->assertTrue($sealer->open(17, $legacyBlob) === $values, 'An existing seal did not open');
     }
 
     public function testOpeningWithoutTheOriginalKeyDoesNotGenerateAReplacement(): void
