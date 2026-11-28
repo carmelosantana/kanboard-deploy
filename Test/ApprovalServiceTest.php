@@ -108,14 +108,61 @@ final class ApprovalServiceTest extends Base
             'id' => $this->users['manager'], 'twofactor_activated' => 1, 'twofactor_secret' => self::OTP_SECRET,
         ]);
         $id = $this->pendingDeploy();
+        $totp = new Otp();
+        $secret = Base32::decode(self::OTP_SECRET);
+        $period = intdiv(time(), 30);
+        $prefix = substr($totp->totp($secret, $period), 0, -1);
+        $digits = '0123456789';
+        // Exclude accepted codes in the current window and across the next rollover.
+        for ($offset = -1; $offset <= 2; ++$offset) {
+            $code = $totp->totp($secret, $period + $offset);
+            if (str_starts_with($code, $prefix)) {
+                $digits = str_replace($code[5], '', $digits);
+            }
+        }
+        $wrongOtp = $prefix.$digits[0];
+        $this->assertProblem(-32001, 'step_up', fn () => $this->approve($id, otp: $wrongOtp));
+        $this->assertPending($id);
+        $this->assertSame([], $this->calls());
+        $locking = $this->container['userLockingModel'];
+        $this->assertSame(1, $locking->getFailedLogin('manager'));
+
+        $otp = $totp->totp($secret);
+        $this->assertSame('queued', $this->approve($id, otp: $otp)['status']);
+        $this->assertSame(0, $locking->getFailedLogin('manager'));
+        $this->assertSame(['/api/application.deploy'], $this->calls());
+    }
+
+    public function testEnrolledManagerCannotApproveWithoutAWellFormedCode(): void
+    {
+        $this->container['userModel']->update([
+            'id' => $this->users['manager'], 'twofactor_activated' => 1, 'twofactor_secret' => self::OTP_SECRET,
+        ]);
+        $id = $this->pendingDeploy();
         $this->assertProblem(-32001, 'step_up', fn () => $this->approve($id));
         $this->assertProblem(-32001, 'step_up', fn () => $this->approve($id, otp: 'not-a-code'));
         $this->assertPending($id);
         $this->assertSame([], $this->calls());
+    }
 
-        $otp = (new Otp())->totp(Base32::decode(self::OTP_SECRET));
-        $this->assertSame('queued', $this->approve($id, otp: $otp)['status']);
-        $this->assertSame(['/api/application.deploy'], $this->calls());
+    public function testPasswordFailuresLockTheApproverAtTheKanboardThreshold(): void
+    {
+        $id = $this->pendingDeploy();
+        $started = time();
+        for ($attempt = 0; $attempt < BRUTEFORCE_LOCKDOWN; ++$attempt) {
+            $this->assertProblem(-32001, 'step_up', fn () => $this->approve($id, password: 'wrong-password'));
+        }
+
+        $this->assertProblem(-32001, 'step_up', fn () => $this->approve($id));
+        $this->assertPending($id);
+        $this->assertSame([], $this->calls());
+        $locking = $this->container['userLockingModel'];
+        $this->assertSame((int) BRUTEFORCE_LOCKDOWN, $locking->getFailedLogin('manager'));
+        $this->assertTrue($locking->isLocked('manager'));
+        $manager = $this->container['userModel']->getById($this->users['manager']);
+        $duration = BRUTEFORCE_LOCKDOWN_DURATION * 60;
+        $this->assertGreaterThanOrEqual($started + $duration, (int) $manager['lock_expiration_date']);
+        $this->assertLessThanOrEqual(time() + $duration, (int) $manager['lock_expiration_date']);
     }
 
     public function testRequesterAgentAndMemberCannotApproveWithCorrectPasswords(): void
@@ -150,6 +197,7 @@ final class ApprovalServiceTest extends Base
     public static function changedMappings(): array
     {
         return [
+            [['service_kind' => 'compose']],
             [['service_id' => 'app-2']],
             [['environment_id' => 'env-2']],
             [['protected' => 0]],
@@ -162,8 +210,11 @@ final class ApprovalServiceTest extends Base
         $sibling = $this->pendingDeploy();
         $this->approve($sibling);
         $comments = $this->comments();
+        $locking = $this->container['userLockingModel'];
+        $locking->incrementFailedLogin('manager');
 
         $this->assertProblem(-32003, 'in_flight', fn () => $this->approve($id));
+        $this->assertSame(0, $locking->getFailedLogin('manager'));
         $this->assertPending($id);
         $this->assertSame($comments, $this->comments());
         $this->assertSame(['/api/application.deploy'], $this->calls());

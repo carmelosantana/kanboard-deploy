@@ -42,8 +42,11 @@ final class ApprovalService
         }
 
         $approvalNote = $executionNotes = null;
-        $result = $this->container['deployTargets']->withLock($targetId, function (?array $target) use (
-            $requests, $requestId, $approverId, $password, $otp, &$approvalNote, &$executionNotes,
+        $recordStepUp = null;
+        $requestService = $this->container['deployRequestService'];
+        $approve = function (?array $target) use (
+            $requests, $requestService, $requestId, $approverId, $password, $otp,
+            &$approvalNote, &$executionNotes, &$recordStepUp,
         ): array|Throwable {
             $request = $requests->getById($requestId, forUpdate: true);
             if ($request === null) {
@@ -60,9 +63,10 @@ final class ApprovalService
 
             $now = ($this->container['deployClock'])();
             $taskId = (int) $request['task_id'];
+            // Expire or refuse a lapsed request before asking for step-up.
             $end = match (true) {
                 (int) $request['expires_at'] <= $now => ['expired', 'expired'],
-                !$this->mappingMatches($requestId, $target) => ['refused', 'mapping_changed'],
+                !$requestService->mappingMatches($requestId, $target) => ['refused', 'mapping_changed'],
                 default => null,
             };
             if ($end !== null) {
@@ -75,9 +79,24 @@ final class ApprovalService
             }
 
             $user = $this->container['userModel']->getById($approverId);
-            $this->verifyStepUp($user, $password, $otp);
+            $locking = $this->container['userLockingModel'];
+            if (empty($user) || $locking->isLocked($user['username'])) {
+                throw new DomainException('step_up', self::NOT_PERMITTED);
+            }
+            $username = $user['username'];
+            if (!$this->validStepUp($user, $password, $otp)) {
+                $recordStepUp = function () use ($locking, $username): void {
+                    $locking->incrementFailedLogin($username);
+                    if ($locking->getFailedLogin($username) >= BRUTEFORCE_LOCKDOWN) {
+                        $locking->lock($username, BRUTEFORCE_LOCKDOWN_DURATION);
+                    }
+                };
+                throw new DomainException('step_up', self::NOT_PERMITTED);
+            }
+            $recordStepUp = fn () => $locking->resetFailedLogin($username);
+
             $this->transition($requestId, 'approved', $approverId, ['approved_by' => $approverId, 'approved_at' => $now]);
-            $username = str_replace(["\r", "\n"], ' ', $user['username']);
+            $username = str_replace(["\r", "\n"], ' ', $username);
             $approvalNote = function () use ($taskId, $approverId, $requestId, $username): void {
                 $saved = $this->container['commentModel']->create([
                     'task_id' => $taskId,
@@ -90,7 +109,7 @@ final class ApprovalService
             };
 
             try {
-                return $this->container['deployRequestService']->execute($requestId, $approverId, $executionNotes);
+                return $requestService->execute($requestId, $approverId, $executionNotes);
             } catch (Throwable $e) {
                 // A deferred note indicates that execute recorded a terminal state.
                 if ($executionNotes === null) {
@@ -99,7 +118,14 @@ final class ApprovalService
 
                 return $e;
             }
-        });
+        };
+
+        try {
+            $result = $this->container['deployTargets']->withLock($targetId, $approve);
+        } finally {
+            // Keep the step-up result even if the approval transaction rolls back.
+            $recordStepUp?->__invoke();
+        }
 
         try {
             $approvalNote();
@@ -115,49 +141,29 @@ final class ApprovalService
         return $result;
     }
 
-    private function mappingMatches(int $requestId, ?array $target): bool
-    {
-        if ($target === null) {
-            return false;
-        }
-
-        foreach ($this->container['deployEvents']->forRequest($requestId) as $event) {
-            if ($event['event'] === 'requested') {
-                $snapshot = json_decode($event['data'], true)['target'] ?? [];
-                return ($snapshot['service_id'] ?? null) === $target['service_id']
-                    && ($snapshot['environment_id'] ?? null) === $target['environment_id']
-                    && ($snapshot['protected'] ?? null) === (bool) $target['protected'];
-            }
-        }
-
-        return false;
-    }
-
-    private function verifyStepUp(
+    private function validStepUp(
         #[\SensitiveParameter] array $user,
         #[\SensitiveParameter] string $password,
         #[\SensitiveParameter] ?string $otp,
-    ): void {
+    ): bool {
         $hash = $user['password'] ?? '';
         if ($hash === '' || !password_verify($password, $hash)) {
-            throw new DomainException('step_up', self::NOT_PERMITTED);
+            return false;
         }
         if (empty($user['twofactor_activated'])) {
-            return;
+            return true;
         }
 
         $secret = $user['twofactor_secret'] ?? '';
         if ($otp === null || preg_match('/\A[0-9]{6}\z/', $otp) !== 1
             || preg_match('/\A[A-Z2-7]{2,}=*\z/i', $secret) !== 1) {
-            throw new DomainException('step_up', self::NOT_PERMITTED);
+            return false;
         }
 
         $auth = new TotpAuth($this->container);
         $auth->setSecret($secret);
         $auth->setCode($otp);
-        if (!$auth->authenticate()) {
-            throw new DomainException('step_up', self::NOT_PERMITTED);
-        }
+        return $auth->authenticate();
     }
 
     private function transition(int $id, string $status, int $actorId, array $fields): void

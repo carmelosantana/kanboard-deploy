@@ -142,15 +142,7 @@ final class RequestService
                 $this->checkInFlight($request['target_id']);
             }
 
-            // The mapping can change after ApprovalService's check and before we acquire the lock.
-            $snapshot = [];
-            foreach ($this->container['deployEvents']->forRequest($request['id']) as $event) {
-                if ($event['event'] === 'requested') {
-                    $snapshot = json_decode($event['data'], true, flags: JSON_THROW_ON_ERROR)['target'] ?? [];
-                    break;
-                }
-            }
-            if (array_diff_assoc(array_diff_key($this->snapshot($target), ['label' => true]), $snapshot)) {
+            if (!$this->mappingMatches($request['id'], $target)) {
                 $this->finish($request, 'refused', $actorId, $notes);
 
                 return new DomainException('mapping_changed', self::CONFLICT);
@@ -354,6 +346,35 @@ final class RequestService
             'protected' => (bool) $target['protected'],
             'label' => $target['label'],
         ];
+    }
+
+    public function mappingMatches(int $requestId, ?array $target): bool
+    {
+        if ($target === null) {
+            return false;
+        }
+
+        foreach ($this->container['deployEvents']->forRequest($requestId) as $event) {
+            if ($event['event'] !== 'requested') {
+                continue;
+            }
+
+            $snapshot = json_decode($event['data'], true)['target'] ?? null;
+            if (!is_array($snapshot)) {
+                return false;
+            }
+            $mapping = $this->snapshot($target);
+            unset($mapping['label']);
+            foreach ($mapping as $field => $value) {
+                if (!array_key_exists($field, $snapshot) || $snapshot[$field] !== $value) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
     }
 
     private function authorize(?string $denial): void
