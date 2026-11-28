@@ -94,15 +94,23 @@ class RequestPathLiveTest extends Base
 
         // 2. An env set lands in Dokploy and its value stays out of the event log.
         $probe = bin2hex(random_bytes(12));
-        $set = $requests->env($manager, $task, $targetId, ['DEPLOY_LIVE_PROBE' => $probe], []);
-        $this->assertSame('done', $set['status']);
-        $this->assertStringContainsString('DEPLOY_LIVE_PROBE='.$probe, $backend->env($target));
-        $this->assertNoValueInEvents($set['request_id'], $probe);
+        try {
+            $set = $requests->env($manager, $task, $targetId, ['DEPLOY_LIVE_PROBE' => $probe], []);
+            $this->assertSame('done', $set['status']);
+            $this->assertStringContainsString('DEPLOY_LIVE_PROBE='.$probe, $backend->env($target));
+            $this->assertNoValueInEvents($set['request_id'], $probe);
 
-        // 3. Unset it again.
-        $unset = $requests->env($manager, $task, $targetId, [], ['DEPLOY_LIVE_PROBE']);
-        $this->assertSame('done', $unset['status']);
-        $this->assertStringNotContainsString('DEPLOY_LIVE_PROBE', $backend->env($target));
+            // 3. Unset it again.
+            $unset = $requests->env($manager, $task, $targetId, [], ['DEPLOY_LIVE_PROBE']);
+            $this->assertSame('done', $unset['status']);
+            $this->assertStringNotContainsString('DEPLOY_LIVE_PROBE', $backend->env($target));
+        } finally {
+            // Leave the live app as it was even when an assertion above fails.
+            $env = $backend->env($target);
+            if (str_contains($env, 'DEPLOY_LIVE_PROBE=')) {
+                $backend->setEnv($target, \Kanboard\Plugin\Deploy\Model\EnvDiff::apply($env, [], ['DEPLOY_LIVE_PROBE']));
+            }
+        }
 
         // 4. A protected run waits for approval without touching Dokploy, then runs once approved.
         $c['deployTargets']->setProtected($targetId, true, $admin);

@@ -13,6 +13,10 @@ DEPLOY_LIVE_KEY_FILE="$(realpath ../testing/dokploy-local/.credentials)" \
 The key file needs an `API_KEY=` line. The test never prints the key. Dokploy keys allow 10 requests a day by
 default, and `testing/dokploy-local/bootstrap.sh` turns that limit off for the local instance.
 
+`RequestPathLiveTest` uses the same variables and the same `whoami` app. It runs a deploy, sets and unsets
+`DEPLOY_LIVE_PROBE` on `whoami`, then approves a protected run. It makes many Dokploy calls, so the key needs no
+rate limit. It removes the probe variable in a `finally` block. A crash can still leave it behind, and it is harmless.
+
 ## Recreate the whoami app after `down.sh --purge`
 
 `up.sh` creates the admin user and key but no apps. With `K` set to the key and `B=http://127.0.0.1:3300/api`:

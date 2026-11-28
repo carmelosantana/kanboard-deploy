@@ -21,6 +21,11 @@ These steps describe the full owner setup. The Deploy settings and approval page
 4. Store the key in the Vault entry's `password` field and share that field with Server for consumer `Deploy`. The connection uses the reference `vault://<entry_id>/password`.
 5. Set `DEPLOY_SEAL_KEY_FILE` to a path outside `DATA_DIR`.
 6. In **Settings → Deploy**, add the connection, share it with the Kanboard projects that need it, and mark production targets as `protected`. Review the shares and target protection when adding a service.
+   - **`allow_private`** is set per connection and is off by default.
+     - Turn it on only for a Dokploy you control on a trusted network.
+     - It allows private, loopback and CGNAT addresses (`100.64.0.0/10`, used by Tailscale), and `http://` for those hosts only.
+     - A public host must use `https`.
+     - Link-local and metadata addresses are always blocked.
 7. Rotate the Dokploy key when needed. Create a new key and update the password in the same Vault entry so the reference stays the same.
 
 Dokploy API keys can stay active after their member is removed. When removing a member or retiring a key, revoke the API key in Dokploy itself. Failed builds can send app secrets to Dokploy notifications, so keep those notification channels private.
