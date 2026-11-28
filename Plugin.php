@@ -9,6 +9,8 @@ use Kanboard\Plugin\Deploy\Model\ConnectionModel;
 use Kanboard\Plugin\Deploy\Model\EventLog;
 use Kanboard\Plugin\Deploy\Model\KeySource;
 use Kanboard\Plugin\Deploy\Model\RequestModel;
+use Kanboard\Plugin\Deploy\Model\SealKeyFile;
+use Kanboard\Plugin\Deploy\Model\Sealer;
 use Kanboard\Plugin\Deploy\Model\TargetModel;
 
 class Plugin extends Base
@@ -35,6 +37,9 @@ class Plugin extends Base
         }
         if (! isset($this->container['deployEvents'])) {
             $this->container['deployEvents'] = static fn ($container): EventLog => new EventLog($container);
+        }
+        if (! isset($this->container['deploySealer'])) {
+            $this->container['deploySealer'] = static fn (): Sealer => new Sealer(new SealKeyFile());
         }
         if (isset($this->container['cli'])) {
             $this->container['cli']->add(new CheckCommand($this->container));
