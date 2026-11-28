@@ -41,7 +41,7 @@ final class RequestModel
     {
     }
 
-    public function create(array $fields): int
+    public function create(#[\SensitiveParameter] array $fields, array $eventData = []): int
     {
         if (! in_array($fields['status'] ?? null, ['pending_approval', 'approved'], true)) {
             throw new LogicException('bad_transition');
@@ -49,7 +49,7 @@ final class RequestModel
         $this->checkFields($fields, [...self::FIXED_FIELDS, ...self::MUTABLE_FIELDS, 'status']);
         $fields['created_at'] = ($this->container['deployClock'])();
 
-        return $this->transaction(function (PDO $pdo) use ($fields): int {
+        return $this->transaction(function (PDO $pdo) use ($fields, $eventData): int {
             $columns = implode(', ', array_keys($fields));
             $placeholders = implode(', ', array_fill(0, count($fields), '?'));
             $this->write($pdo, 'INSERT INTO '.self::TABLE." ($columns) VALUES ($placeholders)", $fields);
@@ -57,17 +57,54 @@ final class RequestModel
             if ($id <= 0) {
                 throw new RuntimeException('request_write_failed');
             }
-            $this->container['deployEvents']->append($id, $fields['requested_by'], 'requested');
+            if (in_array($fields['action'], ['deploy', 'redeploy'], true) && !isset($fields['title_token'])) {
+                // The token includes the generated id and is fixed before creation commits.
+                $this->write($pdo, 'UPDATE '.self::TABLE.' SET title_token = ? WHERE id = ?', [
+                    'kb-deploy:'.$id.':'.bin2hex(random_bytes(8)), $id,
+                ]);
+            }
+            $this->container['deployEvents']->append($id, $fields['requested_by'], 'requested', $eventData);
 
             return $id;
         });
+    }
+
+    public function getById(int $id, bool $forUpdate = false): ?array
+    {
+        $pdo = $this->container['db']->getConnection();
+        $lock = $forUpdate && $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'sqlite' ? ' FOR UPDATE' : '';
+        $row = $this->write($pdo, 'SELECT * FROM '.self::TABLE.' WHERE id = ?'.$lock, [$id])->fetch(PDO::FETCH_ASSOC);
+
+        return $row === false ? null : $row;
+    }
+
+    public function hasInFlight(int $targetId): bool
+    {
+        return $this->container['db']->table(self::TABLE)
+            ->eq('target_id', $targetId)
+            ->in('status', ['queued', 'running'])
+            ->exists();
+    }
+
+    public function setPendingSeal(int $id, #[\SensitiveParameter] string $blob): void
+    {
+        $pdo = $this->container['db']->getConnection();
+        $statement = $this->write(
+            $pdo,
+            'UPDATE '.self::TABLE." SET sealed_values = ? WHERE id = ? AND action = 'env'"
+                ." AND status = 'pending_approval' AND sealed_values IS NULL",
+            ['sealed_values' => $blob, $id],
+        );
+        if ($statement->rowCount() !== 1) {
+            throw new LogicException('stale_status');
+        }
     }
 
     public function transition(
         int $id,
         string $to,
         ?int $actorId,
-        array $set = [],
+        #[\SensitiveParameter] array $set = [],
         array $eventData = [],
         ?string $event = null,
     ): void {
@@ -83,6 +120,9 @@ final class RequestModel
                 throw new LogicException('bad_transition');
             }
 
+            if (!isset(self::TRANSITIONS[$to])) {
+                $set['sealed_values'] = null;
+            }
             $values = ['status' => $to] + $set;
             $assignments = implode(', ', array_map(static fn (string $column): string => "$column = ?", array_keys($values)));
             $statement = $this->write(
@@ -131,7 +171,7 @@ final class RequestModel
         }
     }
 
-    private function write(PDO $pdo, string $sql, array $values): PDOStatement
+    private function write(PDO $pdo, string $sql, #[\SensitiveParameter] array $values): PDOStatement
     {
         // Bind binary data without passing sealed values through PicoDb's query logger.
         try {

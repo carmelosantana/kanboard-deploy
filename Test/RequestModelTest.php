@@ -221,33 +221,72 @@ final class RequestModelTest extends Base
         $this->assertSame(0, $db->table('deploy_events')->count());
     }
 
-    public function testRemovingTargetWithAnActiveRequestIsRefused(): void
+    /** @dataProvider targetRemovalStates */
+    public function testTargetRemovalDependsOnRequestState(array $path, bool $busy): void
     {
         $model = $this->container['deployRequests'];
-        $id = $model->create($this->fields + ['status' => 'pending_approval']);
-        $target = $this->fields['target_id'];
-        foreach (['approved', 'queued', 'running'] as $next) {
-            $this->assertTargetBusy($target);
-            $model->transition($id, $next, null);
+        $id = $model->create($this->fields + ['status' => array_shift($path)]);
+        foreach ($path as $status) {
+            $model->transition($id, $status, null);
         }
-        $this->assertTargetBusy($target);
-    }
-
-    public function testRemovingTargetAfterRequestCompletesPreservesRequestAndEvents(): void
-    {
-        $model = $this->container['deployRequests'];
-        $id = $model->create($this->fields + ['status' => 'approved']);
-        $model->transition($id, 'queued', null);
-        $model->transition($id, 'done', null);
         $target = $this->fields['target_id'];
+        if ($busy) {
+            $this->assertTargetBusy($target);
+            return;
+        }
+
+        $events = $this->container['deployEvents']->forRequest($id);
         $this->container['deployTargets']->remove($target);
 
         $this->assertSame(0, $this->container['db']->table('deploy_targets')->eq('id', $target)->count());
         $this->assertEquals($target, $this->request($id)['target_id']);
-        $this->assertSame(
-            ['requested', 'submitted', 'finished'],
-            array_column($this->container['deployEvents']->forRequest($id), 'event'),
-        );
+        $this->assertSame($events, $this->container['deployEvents']->forRequest($id));
+    }
+
+    public static function targetRemovalStates(): array
+    {
+        return [
+            'pending_approval' => [['pending_approval'], true],
+            'approved' => [['approved'], true],
+            'queued' => [['approved', 'queued'], true],
+            'running' => [['approved', 'queued', 'running'], true],
+            'done' => [['approved', 'queued', 'done'], false],
+            'error' => [['approved', 'error'], false],
+            'cancelled' => [['approved', 'queued', 'cancelled'], false],
+            'refused' => [['pending_approval', 'refused'], false],
+            'expired' => [['pending_approval', 'expired'], false],
+            'withdrawn' => [['pending_approval', 'withdrawn'], false],
+        ];
+    }
+
+    public function testTargetDeleteRunsInsideATransaction(): void
+    {
+        if (DB_DRIVER !== 'sqlite') {
+            $this->markTestSkipped('Uses an SQLite trigger to observe the delete transaction');
+        }
+        $pdo = $this->container['db']->getConnection();
+        $inTransaction = false;
+        $pdoRef = \WeakReference::create($pdo);
+        $pdo->sqliteCreateFunction('observe_delete_transaction', static function () use ($pdoRef, &$inTransaction): void {
+            $inTransaction = $pdoRef->get()?->inTransaction();
+        }, 0);
+        $pdo->exec('CREATE TEMP TRIGGER observe_target_delete BEFORE DELETE ON deploy_targets
+            BEGIN SELECT observe_delete_transaction(); END');
+        try {
+            $this->container['deployTargets']->remove($this->fields['target_id']);
+            $this->assertTrue($inTransaction);
+            $this->assertFalse($pdo->inTransaction());
+        } finally {
+            $pdo->exec('DROP TRIGGER observe_target_delete');
+        }
+    }
+
+    public function testCreateCarriesEventDataIntoTheRequestedEvent(): void
+    {
+        $data = ['target' => ['label' => 'Web']];
+        $id = $this->container['deployRequests']->create($this->fields + ['status' => 'approved'], $data);
+        $event = $this->container['deployEvents']->forRequest($id)[0];
+        $this->assertSame($data, json_decode($event['data'], true));
     }
 
     public function testZeroAffectedRowsRaiseStaleStatusWithoutAnEvent(): void

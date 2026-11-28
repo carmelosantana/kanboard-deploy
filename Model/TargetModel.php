@@ -2,11 +2,14 @@
 
 namespace Kanboard\Plugin\Deploy\Model;
 
+use Closure;
 use DomainException;
 use InvalidArgumentException;
 use Kanboard\Core\Security\Role;
+use PDO;
 use PicoDb\SQLException;
 use Pimple\Container;
+use Throwable;
 
 final class TargetModel
 {
@@ -107,13 +110,46 @@ final class TargetModel
 
     public function remove(int $targetId): void
     {
-        $db = $this->container['db'];
-        if ($db->table('deploy_requests')
-            ->eq('target_id', $targetId)
-            ->in('status', ['pending_approval', 'approved', 'queued', 'running'])
-            ->exists()) {
-            throw new DomainException('target_busy');
+        $this->withLock($targetId, function () use ($targetId): void {
+            $db = $this->container['db'];
+            if ($db->table('deploy_requests')
+                ->eq('target_id', $targetId)
+                ->in('status', ['pending_approval', 'approved', 'queued', 'running'])
+                ->exists()) {
+                throw new DomainException('target_busy');
+            }
+            $db->table(self::TABLE)->eq('id', $targetId)->remove();
+        });
+    }
+
+    public function withLock(int $targetId, Closure $operation): mixed
+    {
+        $pdo = $this->container['db']->getConnection();
+        $ownsTransaction = !$pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
         }
-        $db->table(self::TABLE)->eq('id', $targetId)->remove();
+        try {
+            $sqlite = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
+            if ($sqlite) {
+                // SQLite has no row locks. Acquire its write lock before reading the target.
+                $pdo->prepare('UPDATE '.self::TABLE.' SET id = id WHERE id = ?')->execute([$targetId]);
+            }
+            $statement = $pdo->prepare('SELECT * FROM '.self::TABLE.' WHERE id = ?'.($sqlite ? '' : ' FOR UPDATE'));
+            $statement->execute([$targetId]);
+            $target = $statement->fetch(PDO::FETCH_ASSOC);
+            $statement->closeCursor();
+            $result = $operation($target === false ? null : $target);
+            if ($ownsTransaction) {
+                $pdo->commit();
+            }
+
+            return $result;
+        } catch (Throwable $e) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 }
