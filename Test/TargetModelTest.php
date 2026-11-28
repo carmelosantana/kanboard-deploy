@@ -38,7 +38,7 @@ final class TargetModelTest extends Base
         $targets = $this->container['deployTargets'];
         $label = str_repeat('é', 100);
         $id = $targets->add(
-            $this->project, $this->connection, 'application', 'app-1', 'env-1', $label, $this->users['manager'],
+            $this->project, $this->connection, 'application', 'app-1', 'env-1', '  '.$label.'  ', $this->users['manager'],
             true, // An extra protection value must have no effect on creation.
         );
         $this->assertGreaterThan(0, $id);
@@ -56,6 +56,28 @@ final class TargetModelTest extends Base
         $this->assertSame(0, (int) $target['protected']);
         $this->assertSame($this->users['manager'], (int) $target['created_by']);
         $this->assertSame(1764000000, (int) $target['created_at']);
+    }
+
+    public function testAddUsesTargetJobRefToReadKey(): void
+    {
+        $source = new class($this->container['deployKeySource']) {
+            public array $reads = [];
+
+            public function __construct(private object $source)
+            {
+            }
+
+            public function key(string $ref, string $jobRef): string
+            {
+                $this->reads[] = [$ref, $jobRef];
+                return $this->source->key($ref, $jobRef);
+            }
+        };
+        $this->container['deployKeySource'] = $source;
+
+        $this->addApplication();
+
+        $this->assertSame([['vault://42/api-key', 'deploy:target']], $source->reads);
     }
 
     public function testAddRejectsConnectionSharedOnlyWithAnotherProject(): void
@@ -110,7 +132,7 @@ final class TargetModelTest extends Base
 
     public static function invalidLabels(): array
     {
-        return [[''], [str_repeat('é', 101)]];
+        return [[''], ['  '], [str_repeat('é', 101)]];
     }
 
     public function testProtectionCanBeSetAndClearedByAppAdmin(): void
@@ -167,6 +189,19 @@ final class TargetModelTest extends Base
             $this->addApplication();
         } finally {
             $this->assertEquals([$id], array_column($targets->forProject($this->project), 'id'));
+        }
+    }
+
+    public function testAddReportsNonUniqueInsertFailure(): void
+    {
+        $targets = $this->container['deployTargets'];
+        $this->expectException(DomainException::class);
+        $this->expectExceptionMessage('insert_failed');
+
+        try {
+            $targets->add($this->project, $this->connection, 'application', 'app-1', 'env-1', 'Web', null);
+        } finally {
+            $this->assertSame([], $targets->forProject($this->project));
         }
     }
 

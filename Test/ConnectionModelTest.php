@@ -2,6 +2,7 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
+use DomainException;
 use InvalidArgumentException;
 use KanboardTests\units\Base;
 
@@ -27,7 +28,7 @@ final class ConnectionModelTest extends Base
     public function testCreateStoresNormalizedConnectionAndAuditFields(): void
     {
         $model = $this->container['deployConnections'];
-        $id = $model->create(self::INPUT, $this->users['admin']);
+        $id = $model->create(['name' => '  Local Dokploy  '] + self::INPUT, $this->users['admin']);
         $this->assertGreaterThan(0, $id);
         $row = $model->getById($id);
 
@@ -74,6 +75,7 @@ final class ConnectionModelTest extends Base
     {
         return [
             'empty name' => [['name' => '']],
+            'blank name' => [['name' => '  ']],
             'long name' => [['name' => str_repeat('é', 101)]],
             'invalid URL' => [['base_url' => 'https://deploy.example.test:99999']],
             'missing host' => [['base_url' => 'https:deploy.example.test']],
@@ -83,10 +85,37 @@ final class ConnectionModelTest extends Base
             'overlong URL' => [['base_url' => 'https://deploy.example.test/'.str_repeat('x', 255)]],
             'HTTP without opt-in' => [['base_url' => 'http://127.0.0.1:3300']],
             'other scheme' => [['base_url' => 'ftp://deploy.example.test', 'allow_private' => true]],
-            'zero entry' => [['vault_ref' => 'vault://0/key']],
+            'zero entry' => [['vault_ref' => 'vault://0/x']],
             'empty field' => [['vault_ref' => 'vault://42/']],
             'trailing newline' => [['vault_ref' => "vault://42/key\n"]],
         ];
+    }
+
+    public function testCreateRejectsHttpForPublicLiteralDespiteOptIn(): void
+    {
+        $this->expectException(DomainException::class);
+        $this->expectExceptionMessage('insecure_url');
+
+        $this->container['deployConnections']->create([
+            'base_url' => 'http://8.8.8.8',
+            'allow_private' => true,
+        ] + self::INPUT, $this->users['admin']);
+    }
+
+    /** @dataProvider missingShareRecords */
+    public function testShareRejectsMissingConnectionOrProject(bool $missingConnection): void
+    {
+        $model = $this->container['deployConnections'];
+        $id = $model->create(self::INPUT, $this->users['admin']);
+        $this->expectException(DomainException::class);
+        $this->expectExceptionMessage('not_found');
+
+        $model->share($missingConnection ? 0 : $id, $missingConnection ? $this->project : 0);
+    }
+
+    public static function missingShareRecords(): array
+    {
+        return ['connection' => [true], 'project' => [false]];
     }
 
     public function testShareAndUnshareAreIdempotentAndScopedToTheProject(): void

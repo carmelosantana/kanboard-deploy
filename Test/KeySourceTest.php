@@ -5,6 +5,7 @@ namespace Kanboard\Plugin\Deploy\Test;
 use Error;
 use InvalidArgumentException;
 use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
+use Kanboard\Plugin\Deploy\Model\Ref;
 use Kanboard\Plugin\Deploy\Plugin;
 use KanboardTests\units\Base;
 use Psr\Log\AbstractLogger;
@@ -78,6 +79,39 @@ final class KeySourceTest extends Base
         $this->assertUnavailable('vault_missing', fn () => $this->container['deployKeySource']->key(self::REF, self::JOB));
     }
 
+    public function testStatusFailsWhenVaultIsMissing(): void
+    {
+        $this->assertUnavailable('vault_missing', fn () => $this->container['deployKeySource']->status(self::REF));
+    }
+
+    public function testBadRefDoesNotDescribeVault(): void
+    {
+        $vault = $this->installVault();
+
+        $this->assertUnavailable('bad_ref', fn () => $this->container['deployKeySource']->status('vault://0/x'));
+        $this->assertSame([], $vault->descriptions);
+    }
+
+    public function testRefPatternHasOneSource(): void
+    {
+        $root = dirname(__DIR__);
+        $files = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            static fn (\SplFileInfo $file): bool => !$file->isDir() || $file->getFilename() !== '.git',
+        ));
+        $matches = [];
+        $patternStart = '^'.'vault://';
+        foreach ($files as $file) {
+            if ($file->isFile() && str_contains(file_get_contents($file->getPathname()), $patternStart)) {
+                $matches[] = substr($file->getPathname(), strlen($root) + 1);
+            }
+        }
+        $this->assertSame(['Model/Ref.php'], $matches);
+        $this->assertSame(1, substr_count(file_get_contents($root.'/Model/Ref.php'), Ref::PATTERN));
+        $this->assertTrue(Ref::valid(self::REF));
+        $this->assertFalse(Ref::valid('vault://0/x'));
+    }
+
     public function testVaultRefusalHasNoFallback(): void
     {
         $vault = $this->installVault();
@@ -140,6 +174,20 @@ final class KeySourceTest extends Base
         $this->assertUnavailable('bad_ref', fn () => $source->key(self::REF, self::JOB));
 
         $vault->failure = new Error(self::KEY.' '.self::FIELD);
+        $this->assertUnavailable('vault_error', fn () => $source->key(self::REF, self::JOB));
+        $this->assertUnavailable('vault_error', fn () => $source->status(self::REF));
+    }
+
+    public function testNonStringVaultFailureReasonMapsToVaultError(): void
+    {
+        $vault = $this->installVault();
+        $vault->failure = new class(self::KEY.' '.self::FIELD) extends RuntimeException {
+            public function reason(): int
+            {
+                return 42;
+            }
+        };
+        $source = $this->container['deployKeySource'];
         $this->assertUnavailable('vault_error', fn () => $source->key(self::REF, self::JOB));
         $this->assertUnavailable('vault_error', fn () => $source->status(self::REF));
     }

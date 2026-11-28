@@ -8,8 +8,6 @@ use Throwable;
 
 final class KeySource
 {
-    private const REF = '~^vault://[1-9][0-9]{0,9}/[A-Za-z0-9%._-]{1,128}$~D';
-
     public function __construct(private readonly Container $container)
     {
     }
@@ -36,7 +34,7 @@ final class KeySource
 
     private function vault(#[\SensitiveParameter] string $ref): object
     {
-        if (preg_match(self::REF, $ref) !== 1) {
+        if (!Ref::valid($ref)) {
             throw new KeyUnavailable('bad_ref');
         }
         if (! isset($this->container['vaultSecrets'])) {
@@ -49,7 +47,8 @@ final class KeySource
     private function unavailable(#[\SensitiveParameter] Throwable $e): KeyUnavailable
     {
         if (is_callable([$e, 'reason'])) {
-            return new KeyUnavailable($e->reason());
+            $reason = $e->reason();
+            return new KeyUnavailable(is_string($reason) ? $reason : 'vault_error');
         }
 
         return new KeyUnavailable($e instanceof InvalidArgumentException ? 'bad_ref' : 'vault_error');

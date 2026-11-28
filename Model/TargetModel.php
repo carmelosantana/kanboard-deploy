@@ -5,6 +5,7 @@ namespace Kanboard\Plugin\Deploy\Model;
 use DomainException;
 use InvalidArgumentException;
 use Kanboard\Core\Security\Role;
+use PicoDb\SQLException;
 use Pimple\Container;
 
 final class TargetModel
@@ -23,7 +24,7 @@ final class TargetModel
         string $serviceId,
         string $environmentId,
         string $label,
-        int $actorId,
+        ?int $actorId,
     ): int {
         $db = $this->container['db'];
         $connection = $db->table('deploy_connections')
@@ -35,11 +36,12 @@ final class TargetModel
         if ($connection === null) {
             throw new DomainException('connection_not_shared');
         }
+        $label = trim($label);
         if ($label === '' || !mb_check_encoding($label, 'UTF-8') || mb_strlen($label, 'UTF-8') > 100) {
             throw new InvalidArgumentException('Invalid target label');
         }
 
-        $key = $this->container['deployKeySource']->key($connection['vault_ref'], 'deploy:check');
+        $key = $this->container['deployKeySource']->key($connection['vault_ref'], 'deploy:target');
         $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
         foreach ($backend->tree()->entries as $service) {
             if (
@@ -50,20 +52,33 @@ final class TargetModel
                 continue;
             }
 
-            // The share may be revoked during the backend lookup.
-            $insert = $db->execute(
-                'INSERT INTO '.self::TABLE.'
-                    (project_id, connection_id, service_kind, service_id, environment_id,
-                     remote_project_id, label, protected, created_by, created_at)
-                 SELECT project_id, connection_id, ?, ?, ?, ?, ?, 0, ?, ?
-                 FROM '.self::SHARES.' WHERE project_id = ? AND connection_id = ?',
-                [
-                    $serviceKind, $serviceId, $environmentId, $service['remote_project_id'], $label,
-                    $actorId, ($this->container['deployClock'])(), $projectId, $connectionId,
-                ],
-            );
-            if ($insert === false) {
+            if ($db->table(self::TABLE)
+                ->eq('project_id', $projectId)
+                ->eq('connection_id', $connectionId)
+                ->eq('service_id', $serviceId)
+                ->eq('environment_id', $environmentId)
+                ->exists()) {
                 throw new DomainException('target_exists');
+            }
+
+            // The share may be revoked during the backend lookup.
+            try {
+                $insert = $db->execute(
+                    'INSERT INTO '.self::TABLE.'
+                        (project_id, connection_id, service_kind, service_id, environment_id,
+                         remote_project_id, label, protected, created_by, created_at)
+                     SELECT project_id, connection_id, ?, ?, ?, ?, ?, 0, ?, ?
+                     FROM '.self::SHARES.' WHERE project_id = ? AND connection_id = ?',
+                    [
+                        $serviceKind, $serviceId, $environmentId, $service['remote_project_id'], $label,
+                        $actorId, ($this->container['deployClock'])(), $projectId, $connectionId,
+                    ],
+                );
+            } catch (SQLException) {
+                throw new DomainException('insert_failed');
+            }
+            if ($insert === false) {
+                throw new DomainException('insert_failed');
             }
             if ($insert->rowCount() === 0) {
                 throw new DomainException('connection_not_shared');

@@ -2,7 +2,9 @@
 
 namespace Kanboard\Plugin\Deploy\Model;
 
+use DomainException;
 use InvalidArgumentException;
+use Kanboard\Model\ProjectModel;
 use Kanboard\Plugin\Deploy\Backend\CheckResult;
 use PDO;
 use Pimple\Container;
@@ -12,7 +14,6 @@ final class ConnectionModel
 {
     private const TABLE = 'deploy_connections';
     private const SHARES = 'deploy_connection_projects';
-    private const REF = '~^vault://[1-9][0-9]{0,9}/[A-Za-z0-9%._-]{1,128}$~D';
 
     public function __construct(private readonly Container $container)
     {
@@ -20,8 +21,8 @@ final class ConnectionModel
 
     public function create(array $input, int $actorId): int
     {
-        $name = $input['name'] ?? null;
-        if (!is_string($name) || $name === '' || mb_strlen($name, 'UTF-8') > 100) {
+        $name = is_string($input['name'] ?? null) ? trim($input['name']) : '';
+        if ($name === '' || mb_strlen($name, 'UTF-8') > 100) {
             throw new InvalidArgumentException('Invalid connection name');
         }
 
@@ -29,7 +30,7 @@ final class ConnectionModel
         $url = $this->normalizeUrl($input['base_url'] ?? null, $allowPrivate);
 
         $ref = $input['vault_ref'] ?? null;
-        if (!is_string($ref) || preg_match(self::REF, $ref) !== 1) {
+        if (!Ref::valid($ref)) {
             throw new InvalidArgumentException('Invalid Vault reference');
         }
 
@@ -61,10 +62,17 @@ final class ConnectionModel
             ? 'ON DUPLICATE KEY UPDATE connection_id = connection_id'
             : 'ON CONFLICT (connection_id, project_id) DO NOTHING';
 
-        $db->execute(
-            'INSERT INTO '.self::SHARES.' (connection_id, project_id) VALUES (?, ?) '.$onDuplicate,
+        $insert = $db->execute(
+            'INSERT INTO '.self::SHARES.' (connection_id, project_id)
+             SELECT c.id, p.id FROM '.self::TABLE.' c CROSS JOIN '.ProjectModel::TABLE.' p
+             WHERE c.id = ? AND p.id = ? '.$onDuplicate,
             [$connectionId, $projectId],
         );
+        if (($insert === false || $insert->rowCount() === 0)
+            && (!$db->table(self::TABLE)->eq('id', $connectionId)->exists()
+                || !$db->table(ProjectModel::TABLE)->eq('id', $projectId)->exists())) {
+            throw new DomainException('not_found');
+        }
     }
 
     public function unshare(int $connectionId, int $projectId): void
@@ -111,6 +119,10 @@ final class ConnectionModel
             || ($scheme !== 'https' && !($scheme === 'http' && $allowPrivate))
         ) {
             throw new InvalidArgumentException('Invalid connection URL');
+        }
+        $host = trim($parts['host'], '[]');
+        if ($scheme === 'http' && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE)) {
+            throw new DomainException('insecure_url');
         }
 
         return $url;
