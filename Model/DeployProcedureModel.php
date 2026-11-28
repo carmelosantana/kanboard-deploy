@@ -11,7 +11,6 @@ use Kanboard\Plugin\Deploy\Backend\BackendException;
 use Kanboard\Plugin\Deploy\Backend\BackendInterface;
 use Kanboard\Plugin\Deploy\Service\Follower;
 use Pimple\Container;
-use ReflectionMethod;
 use Throwable;
 
 final class DeployProcedureModel
@@ -71,7 +70,7 @@ final class DeployProcedureModel
             || ($status !== null && !in_array($status, self::STATUSES, true))) {
             $this->invalidParams();
         }
-        $limit = $this->positiveInt($limit);
+        $limit = $this->positiveInt($limit, 1000);
         $query = $this->container['db']->table('deploy_requests')->columns(...self::SUMMARY_FIELDS);
         if ($taskId !== null) {
             $taskId = $this->positiveInt($taskId);
@@ -111,29 +110,14 @@ final class DeployProcedureModel
     {
         $userId = $this->requireUser();
         $requestId = $this->positiveInt($requestId);
-        $tail = $this->positiveInt($tail);
-        if ($tail > 1000) {
-            $this->invalidParams();
-        }
+        $tail = $this->positiveInt($tail, 1000);
         $request = $this->readRequest($userId, $requestId);
-        if ($request['status'] === 'running' && $request['remote_deployment_id'] !== null) {
-            $target = $this->target((int) $request['target_id']);
-            if ((int) $target['project_id'] !== (int) $request['project_id']) {
-                $this->problem(self::NOT_PERMITTED, 'target');
-            }
-
-            return $this->backendRead($target, 'deploy:live', static function (
-                BackendInterface $backend,
-                #[\SensitiveParameter] string $key,
-            ) use ($target, $request, $tail): string {
-                $values = EnvDiff::values($backend->env($target));
-                $log = $backend->log($request['remote_deployment_id'], $tail);
-
-                return self::scrubLiveLog($log, $key, $values, $tail);
-            });
+        $log = $request['log_tail'] ?? '';
+        if ($this->canReadLive($request, ($this->container['deployClock'])())) {
+            $log = $this->call(fn (): string => $this->refreshLog($userId, $requestId, (int) $request['target_id'], $tail));
         }
 
-        return implode('', self::tailLines($request['log_tail'] ?? '', $tail));
+        return self::tail($log, $tail);
     }
 
     public function envKeys(mixed $targetId): array
@@ -206,17 +190,10 @@ final class DeployProcedureModel
                 return null;
             }
             unset($request['sealed_values']);
-            $pdo = $this->container['db']->getConnection();
-            $pdo->prepare('UPDATE deploy_requests SET refreshed_at = ? WHERE id = ?')->execute([$now, $requestId]);
+            $this->markRefreshed($requestId, $now);
 
-            // Foreman's public entry point advances the global cursor. Reuse its per-request
-            // operation under the same target lock for the on-demand refresh.
-            $follow = new ReflectionMethod(Follower::class, 'follow');
-            $connections = [];
             try {
-                $note = $follow->invokeArgs(new Follower($this->container), [
-                    $request, $target, $now + self::FOLLOW_BUDGET, &$connections,
-                ]);
+                $note = (new Follower($this->container))->follow($request, $target, $now + self::FOLLOW_BUDGET);
 
                 return $note ?: null;
             } catch (BackendException $e) {
@@ -239,31 +216,64 @@ final class DeployProcedureModel
         }
     }
 
-    private static function scrubLiveLog(
-        #[\SensitiveParameter] string $log,
-        #[\SensitiveParameter] string $key,
-        #[\SensitiveParameter] array $values,
-        int $tail,
-    ): string {
-        if ($tail <= 200) {
-            return implode('', self::tailLines(Scrubber::scrub($log, $key, $values), $tail));
-        }
-
-        // Strip ANSI across the whole log before chunking into the scrubber's storage limit.
-        $stripAnsi = new ReflectionMethod(Scrubber::class, 'stripAnsi');
-        $result = '';
-        foreach (array_chunk(self::tailLines($stripAnsi->invoke(null, $log), $tail), 200) as $lines) {
-            $result .= Scrubber::scrub(implode('', $lines), $key, $values);
-        }
-
-        return $result;
+    private function canReadLive(array $request, int $now): bool
+    {
+        return $request['status'] === 'running' && $request['remote_deployment_id'] !== null
+            && $this->needsRefresh($request, $now);
     }
 
-    private static function tailLines(#[\SensitiveParameter] string $log, int $tail): array
+    private function refreshLog(int $userId, int $requestId, int $targetId, int $tail): string
+    {
+        $outcome = $this->container['deployTargets']->withLock($targetId, function (?array $target) use ($userId, $requestId, $tail): string|ResponseException {
+            $request = $this->readRequest($userId, $requestId);
+            $now = ($this->container['deployClock'])();
+            if (!$this->canReadLive($request, $now)) {
+                return $request['log_tail'] ?? '';
+            }
+            if ($target === null || (int) $target['project_id'] !== (int) $request['project_id']) {
+                $this->problem(self::NOT_PERMITTED, 'target');
+            }
+
+            $this->markRefreshed($requestId, $now);
+            $fetchLines = max($tail, Scrubber::STORED_LINES);
+            try {
+                $log = $this->backendRead($target, 'deploy:live', static function (
+                    BackendInterface $backend,
+                    #[\SensitiveParameter] string $key,
+                ) use ($target, $request, $fetchLines): string {
+                    $values = EnvDiff::values($backend->env($target));
+
+                    return Scrubber::scrub($backend->log($request['remote_deployment_id'], $fetchLines), $key, $values, $fetchLines);
+                });
+            } catch (ResponseException $e) {
+                // Keep the shared attempt timestamp when the backend is unavailable.
+                return $e;
+            }
+
+            $pdo = $this->container['db']->getConnection();
+            $pdo->prepare('UPDATE deploy_requests SET log_tail = ? WHERE id = ?')
+                ->execute([self::tail($log, Scrubber::STORED_LINES), $requestId]);
+
+            return $log;
+        });
+        if ($outcome instanceof ResponseException) {
+            throw $outcome;
+        }
+
+        return $outcome;
+    }
+
+    private function markRefreshed(int $requestId, int $now): void
+    {
+        $pdo = $this->container['db']->getConnection();
+        $pdo->prepare('UPDATE deploy_requests SET refreshed_at = ? WHERE id = ?')->execute([$now, $requestId]);
+    }
+
+    private static function tail(#[\SensitiveParameter] string $log, int $tail): string
     {
         $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
 
-        return array_slice($lines, -$tail);
+        return implode('', array_slice($lines, -$tail));
     }
 
     private function readRequest(int $userId, int $requestId): array
@@ -272,7 +282,7 @@ final class DeployProcedureModel
             ->columns(...[...self::SUMMARY_FIELDS, 'project_id', 'log_tail', 'refreshed_at', 'expires_at'])
             ->eq('id', $requestId)->findOne();
         if ($request === null) {
-            $this->problem(self::CONFLICT, 'wrong_state');
+            $this->problem(self::NOT_PERMITTED, 'project');
         }
         $this->requireRead($userId, (int) $request['project_id']);
 
@@ -283,7 +293,7 @@ final class DeployProcedureModel
     {
         $target = $this->container['db']->table('deploy_targets')->eq('id', $targetId)->findOne();
         if ($target === null) {
-            $this->problem(self::NOT_PERMITTED, 'target');
+            $this->problem(self::NOT_PERMITTED, 'project');
         }
 
         return $target;
@@ -338,9 +348,9 @@ final class DeployProcedureModel
         }
     }
 
-    private function positiveInt(mixed $value): int
+    private function positiveInt(mixed $value, int $max = PHP_INT_MAX): int
     {
-        if (!is_int($value) || $value < 1) {
+        if (!is_int($value) || $value < 1 || $value > $max) {
             $this->invalidParams();
         }
 

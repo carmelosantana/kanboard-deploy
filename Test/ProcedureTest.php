@@ -87,6 +87,9 @@ final class ProcedureTest extends Base
             ['deployRequestGet', ['request_id' => $id]],
             ['deployLogRead', ['request_id' => $id]],
             ['deployEnvKeys', ['target_id' => $this->target]],
+            ['deployRequestGet', ['request_id' => 999999]],
+            ['deployLogRead', ['request_id' => 999999]],
+            ['deployEnvKeys', ['target_id' => 999999]],
         ];
         $this->login('outsider');
         foreach ($reads as [$method, $args]) {
@@ -189,6 +192,36 @@ final class ProcedureTest extends Base
         $this->assertCount($calls, $this->transport->requests);
     }
 
+    public function testLiveLogReadsShareTheRequestRefreshThrottle(): void
+    {
+        $id = $this->queued();
+        $requests = $this->container['deployRequests'];
+        $requests->transition($id, 'running', null, ['remote_deployment_id' => 'run-1']);
+        $this->login('viewer');
+        $args = ['request_id' => $id, 'tail' => 1000];
+        $this->transport->replies['/api/deployment.readLogs'] = str_repeat("old\n", 201).self::OLD."\n";
+
+        $log = $this->call('deployLogRead', $args);
+        $this->assertNoSecrets($log);
+        $this->assertSame(str_repeat("old\n", 201)."[redacted]\n", $log);
+        $this->assertCount(2, $this->transport->requests);
+        $this->assertSame(self::NOW, (int) $requests->getById($id)['refreshed_at']);
+        $this->transport->replies['/api/deployment.readLogs'] = "new\n";
+        $this->now += 5;
+        $log = $this->call('deployLogRead', $args);
+        $this->assertNoSecrets($log);
+        $this->assertSame(str_repeat("old\n", 199)."[redacted]\n", $log);
+        $this->assertSame('running', $this->call('deployRequestGet', ['request_id' => $id])['status']);
+        $this->assertCount(2, $this->transport->requests);
+
+        $this->now += 10;
+        $this->assertSame("new\n", $this->call('deployLogRead', $args));
+        $this->assertSame([
+            '/api/application.one', '/api/deployment.readLogs',
+            '/api/application.one', '/api/deployment.readLogs',
+        ], array_column($this->transport->requests, 1));
+    }
+
     public function testStrictArgumentsAndErrorMapping(): void
     {
         $this->login('member');
@@ -199,6 +232,7 @@ final class ProcedureTest extends Base
             ['deployRequestList', ['project_id' => $this->project, 'task_id' => $this->task]],
             ['deployRequestList', ['task_id' => $this->task, 'status' => 'unknown']],
             ['deployRequestList', ['task_id' => $this->task, 'limit' => 0]],
+            ['deployRequestList', ['task_id' => $this->task, 'limit' => 1001]],
             ['deployRequestGet', ['request_id' => 1.0]],
             ['deployLogRead', ['request_id' => 1, 'tail' => 0]],
             ['deployLogRead', ['request_id' => 1, 'tail' => 1001]],

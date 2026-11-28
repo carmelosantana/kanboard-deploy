@@ -4,10 +4,13 @@ namespace Kanboard\Plugin\Deploy\Model;
 
 final class Scrubber
 {
+    public const STORED_LINES = 200;
+
     public static function scrub(
         #[\SensitiveParameter] string $log,
         #[\SensitiveParameter] string $key,
         #[\SensitiveParameter] array $knownValues,
+        int $tail = self::STORED_LINES,
     ): string {
         $secrets = [];
         if ($key !== '') {
@@ -22,7 +25,7 @@ final class Scrubber
         $log = self::redact(self::stripAnsi($log), $secrets);
         $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
 
-        return implode('', array_slice($lines, -200));
+        return implode('', array_slice($lines, -$tail));
     }
 
     private static function redact(
@@ -98,7 +101,7 @@ final class Scrubber
         }
     }
 
-    private static function stripAnsi(#[\SensitiveParameter] string $text): string
+    public static function stripAnsi(#[\SensitiveParameter] string $text): string
     {
         // Strip control strings, CSI sequences and single escape sequences.
         $text = preg_replace(

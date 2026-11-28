@@ -20,7 +20,6 @@ final class Follower
 {
     private const CURSOR = 'deploy_follow_cursor';
     private const LOST_AFTER = 600;
-    private const LOG_TAIL = 200;
 
     private readonly TaskNotes $notes;
 
@@ -63,7 +62,7 @@ final class Follower
                         }
                         unset($request['sealed_values']);
 
-                        return $this->follow($request, $target, $deadline, $connections);
+                        return $this->followRequest($request, $target, $deadline, $connections);
                     },
                 );
             } catch (Throwable $e) {
@@ -121,7 +120,15 @@ final class Follower
         return ['status' => $status];
     }
 
-    private function follow(
+    /** Follow one request under the caller's target lock, without moving the job cursor. */
+    public function follow(array $request, ?array $target, int $deadline): Closure|false|null
+    {
+        $connections = [];
+
+        return $this->followRequest($request, $target, $deadline, $connections);
+    }
+
+    private function followRequest(
         array $request,
         ?array $target,
         int $deadline,
@@ -195,7 +202,7 @@ final class Follower
             if ($clock() >= $deadline) {
                 return false;
             }
-            $log = Scrubber::scrub($backend->log($run->id, self::LOG_TAIL), $key->getValue(), $envValues);
+            $log = Scrubber::scrub($backend->log($run->id, Scrubber::STORED_LINES), $key->getValue(), $envValues);
             $commentId = Scrubber::scrub($run->id, $key->getValue(), $envValues);
             if ($matching) {
                 $events->append($id, null, 'matched');
