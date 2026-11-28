@@ -69,17 +69,52 @@ final class DokployBackend implements BackendInterface
         return $this->matchRun($target, 'title', $token);
     }
 
-    public function run(string $id): ?Run
+    public function runById(array $target, string $id): ?Run
     {
-        // The deployment history endpoints are scoped to a service.
-        foreach ($this->tree()->entries as $target) {
-            $run = $this->matchRun($target, 'deploymentId', $id);
-            if ($run !== null) {
-                return $run;
-            }
+        return $this->matchRun($target, 'deploymentId', $id);
+    }
+
+    public function cancel(array $target, ?string $runId): void
+    {
+        $kind = self::targetKind($target);
+        $body = [$kind.'Id' => $target['service_id']];
+        $this->client->post($kind.'.cleanQueues', $body);
+        $this->client->post($kind.'.killBuild', $body);
+
+        if ($runId === null || $this->runById($target, $runId)?->status !== 'running') {
+            return;
         }
 
-        return null;
+        try {
+            $this->client->post('deployment.killProcess', ['deploymentId' => $runId]);
+        } catch (BackendException $exception) {
+            // Dokploy returns HTTP 400 if the process has already stopped.
+            if ($exception->reason() !== 'http_error' || $exception->status() !== 400) {
+                throw $exception;
+            }
+        }
+    }
+
+    public function env(array $target): string
+    {
+        $kind = self::targetKind($target);
+        $response = $this->client->get($kind.'.one', [$kind.'Id' => $target['service_id']]);
+        if (!is_array($response) || !array_key_exists('env', $response)) {
+            throw new BackendException('bad_response');
+        }
+
+        return self::optionalString($response['env']) ?? '';
+    }
+
+    public function setEnv(array $target, #[\SensitiveParameter] string $env): void
+    {
+        $kind = self::targetKind($target);
+        $body = [$kind.'Id' => $target['service_id'], 'env' => $env];
+        if ($kind === 'application') {
+            $body += ['buildArgs' => null, 'buildSecrets' => null, 'createEnvFile' => true];
+        }
+
+        $this->client->post($kind.'.saveEnvironment', $body);
     }
 
     public function log(string $runId, int $tail = 100): string

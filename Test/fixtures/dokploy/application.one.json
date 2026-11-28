@@ -1,0 +1,4 @@
+{
+  "applicationId": "app-1",
+  "env": "DEPLOY_TEST=fixture-value\n"
+}
