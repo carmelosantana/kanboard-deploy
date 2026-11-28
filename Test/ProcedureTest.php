@@ -1,0 +1,309 @@
+<?php
+
+namespace Kanboard\Plugin\Deploy\Test;
+
+use JsonRPC\Exception\AccessDeniedException;
+use JsonRPC\Exception\ResponseException;
+use JsonRPC\Server;
+use Kanboard\Plugin\Deploy\Api\DeployProcedure;
+use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
+use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
+use Kanboard\Plugin\Deploy\Model\SealKeyFile;
+use Kanboard\Plugin\Deploy\Model\Sealer;
+use KanboardTests\units\Base;
+use ReflectionClass;
+
+require_once __DIR__.'/DeployHarness.php';
+require_once __DIR__.'/FakeTransport.php';
+
+final class ProcedureTest extends Base
+{
+    use DeployHarness {
+        tearDown as private tearDownDeploy;
+    }
+
+    private const KEY = 'test-key-0123456789abcdef';
+    private const OLD = 'old-procedure-value';
+    private const NEW = 'new-procedure-value';
+    private const NOW = 1764000000;
+
+    private FakeTransport $transport;
+    private int $target;
+    private int $task;
+    private int $otherTask;
+    private int $now = self::NOW;
+    private string $sealDir;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->container['api'] = new Server();
+        $this->setUpDeploy();
+        $this->container['deployClock'] = $this->container->protect(fn (): int => $this->now);
+        $this->container['configModel']->save(['application_url' => 'https://board.example.test/']);
+        $this->container['memoryCache']->flush();
+        $this->sealDir = sys_get_temp_dir().'/deploy-procedures-'.bin2hex(random_bytes(12));
+        mkdir($this->sealDir, 0700);
+        $this->container['deploySealer'] = new Sealer(new SealKeyFile($this->sealDir.'/seal.key'));
+        $this->transport = new FakeTransport();
+        $this->transport->replies['/api/application.one'] = ['env' => 'OLD='.self::OLD."\nEMPTY=\n"];
+        $this->container['deployBackends'] = new BackendRegistry($this->transport);
+        $this->container['deployFollowTransport'] = $this->container->protect(fn (): FakeTransport => $this->transport);
+
+        $connection = $this->container['deployConnections']->create([
+            'name' => 'Dokploy', 'base_url' => 'https://deploy.example.test', 'vault_ref' => 'vault://1/key',
+        ], $this->users['admin']);
+        $this->container['deployConnections']->share($connection, $this->project);
+        $this->target = (int) $this->container['db']->table('deploy_targets')->persist([
+            'project_id' => $this->project, 'connection_id' => $connection, 'service_kind' => 'application',
+            'service_id' => 'app-1', 'environment_id' => 'env-1', 'remote_project_id' => 'remote-1',
+            'label' => 'Web', 'created_by' => $this->users['admin'], 'created_at' => self::NOW,
+        ]);
+        $this->task = (int) $this->container['taskCreationModel']->create(['title' => 'Deploy', 'project_id' => $this->project]);
+        $this->otherTask = (int) $this->container['taskCreationModel']->create(['title' => 'Other', 'project_id' => $this->otherProject]);
+    }
+
+    protected function tearDown(): void
+    {
+        unset($_SESSION['user']);
+        if (isset($this->sealDir)) {
+            if (is_file($this->sealDir.'/seal.key')) {
+                unlink($this->sealDir.'/seal.key');
+            }
+            rmdir($this->sealDir);
+        }
+        $this->tearDownDeploy();
+    }
+
+    public function testViewerReadsOnlyTheirProjectAndOnlyEnvNames(): void
+    {
+        $this->login('viewer');
+        $this->assertSame([$this->target], array_column($this->call('deployTargetList', ['project_id' => $this->project]), 'id'));
+        $this->assertSame(['OLD', 'EMPTY'], $this->call('deployEnvKeys', ['target_id' => $this->target]));
+        $id = $this->seed(['status' => 'pending_approval']);
+        $reads = [
+            ['deployTargetList', ['project_id' => $this->project]],
+            ['deployRequestList', ['task_id' => $this->task]],
+            ['deployRequestGet', ['request_id' => $id]],
+            ['deployLogRead', ['request_id' => $id]],
+            ['deployEnvKeys', ['target_id' => $this->target]],
+        ];
+        $this->login('outsider');
+        foreach ($reads as [$method, $args]) {
+            $this->assertError(-32001, 'not_permitted', 'project', $method, $args);
+        }
+
+        $this->login('viewer');
+        $this->seed(['task_id' => $this->otherTask, 'project_id' => $this->otherProject, 'status' => 'pending_approval']);
+        $this->container['db']->table('tasks')->eq('id', $this->otherTask)->update(['project_id' => $this->project]);
+        $this->assertSame([], $this->call('deployRequestList', ['task_id' => $this->otherTask]));
+    }
+
+    public function testProtectedWritesReturnPendingAndOnlyOwnerCanWithdraw(): void
+    {
+        $this->container['deployTargets']->setProtected($this->target, true, $this->users['admin']);
+        $this->login('member');
+        $args = ['task_id' => $this->task, 'target_id' => $this->target];
+        $result = $this->call('deployRun', $args + ['redeploy' => true]);
+        $runId = $result['request_id'];
+        $this->assertSame([
+            'request_id' => $runId, 'status' => 'pending_approval',
+            'approve_url' => 'https://board.example.test/?controller=ApprovalController&action=show&plugin=Deploy&request_id='.$runId,
+            'expires_at' => self::NOW + 86400,
+        ], $result);
+        $this->assertSame([], $this->transport->requests);
+
+        $env = $this->call('deployEnvChange', $args + ['set' => ['NEXT' => self::NEW], 'unset' => ['OLD']]);
+        $id = $env['request_id'];
+        $this->assertSame('pending_approval', $env['status']);
+        $this->assertSame(['GET'], array_column($this->transport->requests, 0));
+        $this->login('viewer');
+        $summary = $this->call('deployRequestGet', ['request_id' => $id]);
+        $this->assertNoSecrets($summary);
+        $this->assertSame([
+            'id' => $id, 'task_id' => $this->task, 'target_id' => $this->target, 'action' => 'env',
+            'status' => 'pending_approval', 'requested_by' => $this->users['member'], 'approved_by' => null,
+            'remote_deployment_id' => null, 'error_code' => null, 'created_at' => self::NOW, 'finished_at' => null,
+            'env_keys' => ['NEXT' => ['op' => 'set'], 'OLD' => ['op' => 'unset']],
+        ], $summary);
+        $this->assertSame([$summary], $this->call('deployRequestList', ['task_id' => $this->task, 'limit' => 1]));
+        $this->assertSame([$id, $runId], array_column($this->call('deployRequestList', [
+            'project_id' => $this->project, 'status' => 'pending_approval',
+        ]), 'id'));
+        $this->assertSame([], $this->call('deployRequestList', ['project_id' => $this->project, 'status' => 'done']));
+
+        $this->login('manager');
+        $this->assertError(-32001, 'not_permitted', 'own_request_only', 'deployWithdraw', ['request_id' => $id]);
+        $this->login('member');
+        $this->assertSame(['request_id' => $id, 'status' => 'withdrawn'], $this->call('deployWithdraw', ['request_id' => $id]));
+        $this->assertError(-32003, 'conflict', 'wrong_state', 'deployWithdraw', ['request_id' => $id]);
+    }
+
+    public function testRefreshFollowsOnlyTheRequestedRunAndThrottles(): void
+    {
+        $other = $this->queued();
+        $id = $this->queued();
+        $requests = $this->container['deployRequests'];
+        $this->transport->replies['/api/deployment.all'] = array_map(
+            fn (int $requestId, string $runId): array => [
+                'deploymentId' => $runId, 'title' => $requests->getById($requestId)['title_token'],
+                'status' => 'running', 'createdAt' => '2025-11-24T16:00:00Z',
+            ],
+            [$other, $id],
+            ['other-run', 'wanted-run'],
+        );
+        $this->login('viewer');
+        $args = ['request_id' => $id];
+        $this->assertSame('running', $this->call('deployRequestGet', $args)['status']);
+        $this->assertSame('queued', $requests->getById($other)['status']);
+        $this->assertSame(self::NOW, (int) $requests->getById($id)['refreshed_at']);
+        $this->now += 14;
+        $this->call('deployRequestGet', $args);
+        $this->assertCount(1, $this->transport->requests);
+        ++$this->now;
+        $this->call('deployRequestGet', $args);
+        $this->assertCount(2, $this->transport->requests);
+        $this->assertSame($this->now, (int) $requests->getById($id)['refreshed_at']);
+    }
+
+    public function testViewerReadsStoredOrScrubbedLiveLogAndMemberCanCancel(): void
+    {
+        $id = $this->queued();
+        $args = ['request_id' => $id];
+        $this->login('viewer');
+        $this->assertError(-32001, 'not_permitted', 'role', 'deployCancel', $args);
+        $this->container['deployRequests']->transition($id, 'running', null, ['remote_deployment_id' => 'run-1']);
+        $this->transport->replies['/api/deployment.readLogs'] = str_repeat("line\n", 300).self::OLD.' '.self::KEY."\n";
+        $log = $this->call('deployLogRead', $args + ['tail' => 1000]);
+        $this->assertNoSecrets($log);
+        $this->assertSame(str_repeat("line\n", 300)."[redacted] [redacted]\n", $log);
+        $this->assertContains(['GET', '/api/deployment.readLogs', ['deploymentId' => 'run-1', 'tail' => 1000]], $this->transport->requests);
+        $this->login('member');
+        $this->assertSame(['request_id' => $id, 'status' => 'cancelled'], $this->call('deployCancel', $args));
+        $id = $this->seed(['status' => 'approved']);
+        $this->container['deployRequests']->transition($id, 'queued', null);
+        $this->container['deployRequests']->transition($id, 'done', null, ['log_tail' => str_repeat("first\n", 100)."last\n"]);
+        $calls = count($this->transport->requests);
+        $this->assertSame("last\n", $this->call('deployLogRead', ['request_id' => $id, 'tail' => 1]));
+        $this->assertSame(str_repeat("first\n", 99)."last\n", $this->call('deployLogRead', ['request_id' => $id]));
+        $this->assertCount($calls, $this->transport->requests);
+    }
+
+    public function testStrictArgumentsAndErrorMapping(): void
+    {
+        $this->login('member');
+        $args = ['task_id' => $this->task, 'target_id' => $this->target];
+        foreach ([
+            ['deployTargetList', ['project_id' => (string) $this->project]],
+            ['deployRequestList', []],
+            ['deployRequestList', ['project_id' => $this->project, 'task_id' => $this->task]],
+            ['deployRequestList', ['task_id' => $this->task, 'status' => 'unknown']],
+            ['deployRequestList', ['task_id' => $this->task, 'limit' => 0]],
+            ['deployRequestGet', ['request_id' => 1.0]],
+            ['deployLogRead', ['request_id' => 1, 'tail' => 0]],
+            ['deployLogRead', ['request_id' => 1, 'tail' => 1001]],
+            ['deployEnvKeys', ['target_id' => true]],
+            ['deployRun', $args + ['redeploy' => 1]],
+            ['deployEnvChange', $args + ['set' => [], 'unset' => []]],
+            ['deployEnvChange', $args + ['set' => ['X' => "a\nb"], 'unset' => []]],
+            ['deployEnvChange', $args + ['set' => [], 'unset' => ['X' => 'Y']]],
+            ['deployCancel', ['request_id' => '1']],
+            ['deployWithdraw', ['request_id' => []]],
+        ] as [$method, $params]) {
+            $this->assertError(-32602, 'Invalid params', null, $method, $params);
+        }
+        $this->assertCount(0, $this->transport->requests);
+        $this->assertError(-32001, 'not_permitted', 'target', 'deployRun', ['target_id' => 999] + $args);
+        $this->assertSame('queued', $this->call('deployRun', $args)['status']);
+        $this->assertError(-32003, 'conflict', 'in_flight', 'deployRun', $args);
+        $this->transport->replies['/api/application.one'] = false;
+        $this->assertError(-32002, 'backend_unavailable', 'bad_response', 'deployEnvKeys', ['target_id' => $this->target]);
+        $this->container['deployKeySource'] = new class {
+            public function key(): string
+            {
+                throw new KeyUnavailable('vault_error');
+            }
+        };
+        $this->assertError(-32002, 'backend_unavailable', 'key_unavailable', 'deployEnvKeys', ['target_id' => $this->target]);
+    }
+
+    public function testAppCredentialIsDeniedEvenWithAUserSession(): void
+    {
+        $this->login('admin');
+        $this->container['api'] = new Server('', ['PHP_AUTH_USER' => 'jsonrpc']);
+        $this->expectException(AccessDeniedException::class);
+        (new DeployProcedure($this->container))->deployTargetList($this->project);
+    }
+
+    public function testProcedureSurfaceHasNoApproval(): void
+    {
+        $methods = (new ReflectionClass(DeployProcedure::class))->getMethods();
+        $names = [];
+        foreach ($methods as $method) {
+            if ($method->isConstructor()) {
+                continue;
+            }
+            $names[] = $method->getName();
+            foreach ($method->getParameters() as $parameter) {
+                $this->assertFalse($parameter->hasType());
+            }
+        }
+        sort($names);
+        $this->assertSame([
+            'deployCancel', 'deployEnvChange', 'deployEnvKeys', 'deployLogRead', 'deployRequestGet',
+            'deployRequestList', 'deployRun', 'deployTargetList', 'deployWithdraw',
+        ], $names);
+    }
+
+    private function seed(array $fields): int
+    {
+        return $this->container['deployRequests']->create($fields + [
+            'project_id' => $this->project, 'task_id' => $this->task, 'target_id' => $this->target,
+            'requested_by' => $this->users['member'], 'action' => 'deploy', 'via' => 'api',
+        ]);
+    }
+
+    private function queued(): int
+    {
+        $id = $this->seed(['status' => 'approved']);
+        $this->container['deployRequests']->transition($id, 'queued', null);
+
+        return $id;
+    }
+
+    private function login(string $role): void
+    {
+        $_SESSION['user'] = $this->container['userModel']->getById($this->users[$role]);
+    }
+
+    private function call(string $method, #[\SensitiveParameter] array $arguments): mixed
+    {
+        return $this->container['api']->getProcedureHandler()->executeProcedure($method, $arguments);
+    }
+
+    private function assertError(
+        int $code,
+        string $message,
+        ?string $reason,
+        string $method,
+        #[\SensitiveParameter] array $arguments,
+    ): void {
+        try {
+            $this->call($method, $arguments);
+            $this->fail('Expected a JSON-RPC error');
+        } catch (ResponseException $e) {
+            $this->assertNoSecrets([$e->getMessage(), $e->getData()]);
+            $this->assertSame($code, $e->getCode());
+            $this->assertSame($message, $e->getMessage());
+            $this->assertSame($reason === null ? null : ['reason' => $reason], $e->getData());
+        }
+    }
+
+    private function assertNoSecrets(#[\SensitiveParameter] mixed $value): void
+    {
+        $encoded = serialize($value);
+        foreach ([self::KEY, self::OLD, self::NEW, hash('sha256', self::NEW)] as $secret) {
+            $this->assertFalse(str_contains($encoded, $secret), 'Procedure disclosed confidential data');
+        }
+    }
+}

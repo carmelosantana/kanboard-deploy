@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Deploy;
 
 use Kanboard\Core\Plugin\Base;
+use Kanboard\Plugin\Deploy\Api\DeployProcedure;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Backend\Http\StreamTransport;
 use Kanboard\Plugin\Deploy\Console\CheckCommand;
@@ -68,6 +69,9 @@ class Plugin extends Base
             'budget' => 20,
             'run' => fn (int $deadline, string $trigger): array => (new Follower($this->container))->run($deadline, $trigger),
         ]]);
+        if (isset($this->container['api'])) {
+            $this->api->getProcedureHandler()->withObject(new DeployProcedure($this->container));
+        }
         if (isset($this->container['cli'])) {
             $this->container['cli']->add(new CheckCommand($this->container));
         }

@@ -1,0 +1,391 @@
+<?php
+
+namespace Kanboard\Plugin\Deploy\Model;
+
+use Closure;
+use DomainException;
+use InvalidArgumentException;
+use JsonRPC\Exception\AccessDeniedException;
+use JsonRPC\Exception\ResponseException;
+use Kanboard\Plugin\Deploy\Backend\BackendException;
+use Kanboard\Plugin\Deploy\Backend\BackendInterface;
+use Kanboard\Plugin\Deploy\Service\Follower;
+use Pimple\Container;
+use ReflectionMethod;
+use Throwable;
+
+final class DeployProcedureModel
+{
+    private const NOT_PERMITTED = -32001;
+    private const BACKEND_UNAVAILABLE = -32002;
+    private const CONFLICT = -32003;
+    private const REFRESH_INTERVAL = 15;
+    private const FOLLOW_BUDGET = 20;
+
+    private const REASONS = [
+        self::NOT_PERMITTED => [
+            'role', 'project', 'target', 'self_approval', 'agent', 'own_request_only', 'step_up', 'jsonrpc_app',
+        ],
+        self::BACKEND_UNAVAILABLE => [
+            'unauthorized', 'rate_limited', 'redirect_refused', 'http_error', 'timeout', 'unreachable',
+            'bad_response', 'insecure_url', 'key_unavailable', 'version_too_old', 'seal_error',
+        ],
+        self::CONFLICT => ['in_flight', 'stale_env', 'expired', 'wrong_state', 'mapping_changed'],
+    ];
+
+    private const STATUSES = [
+        'pending_approval', 'approved', 'queued', 'running', 'done', 'error', 'cancelled', 'withdrawn', 'expired', 'refused',
+    ];
+
+    private const SUMMARY_FIELDS = [
+        'id', 'task_id', 'target_id', 'action', 'status', 'requested_by', 'approved_by', 'remote_deployment_id',
+        'error_code', 'created_at', 'finished_at', 'env_keys',
+    ];
+
+    private readonly Access $access;
+
+    public function __construct(private readonly Container $container)
+    {
+        $this->access = new Access($container);
+    }
+
+    public function targets(mixed $projectId): array
+    {
+        $userId = $this->requireUser();
+        $projectId = $this->positiveInt($projectId);
+        $this->requireRead($userId, $projectId);
+
+        return array_map(static fn (array $target): array => [
+            'id' => (int) $target['id'],
+            'project_id' => (int) $target['project_id'],
+            'label' => $target['label'],
+            'service_kind' => $target['service_kind'],
+            'protected' => (bool) $target['protected'],
+        ], $this->container['deployTargets']->forProject($projectId));
+    }
+
+    public function requests(mixed $projectId, mixed $taskId, mixed $status, mixed $limit): array
+    {
+        $userId = $this->requireUser();
+        if (($projectId === null) === ($taskId === null)
+            || ($status !== null && !in_array($status, self::STATUSES, true))) {
+            $this->invalidParams();
+        }
+        $limit = $this->positiveInt($limit);
+        $query = $this->container['db']->table('deploy_requests')->columns(...self::SUMMARY_FIELDS);
+        if ($taskId !== null) {
+            $taskId = $this->positiveInt($taskId);
+            $task = $this->container['taskFinderModel']->getById($taskId);
+            if (empty($task)) {
+                $this->problem(self::NOT_PERMITTED, 'project');
+            }
+            $projectId = (int) $task['project_id'];
+            $query->eq('task_id', $taskId);
+        } else {
+            $projectId = $this->positiveInt($projectId);
+        }
+        $this->requireRead($userId, $projectId);
+        if ($status !== null) {
+            $query->eq('status', $status);
+        }
+
+        $rows = $query->eq('project_id', $projectId)->desc('id')->limit($limit)->findAll();
+
+        return array_map($this->summary(...), $rows);
+    }
+
+    public function request(mixed $requestId): array
+    {
+        $userId = $this->requireUser();
+        $requestId = $this->positiveInt($requestId);
+        $request = $this->readRequest($userId, $requestId);
+        if ($this->needsRefresh($request, ($this->container['deployClock'])())) {
+            $this->call(fn () => $this->refresh($requestId, (int) $request['target_id']));
+            $request = $this->readRequest($userId, $requestId);
+        }
+
+        return $this->summary($request);
+    }
+
+    public function log(mixed $requestId, mixed $tail): string
+    {
+        $userId = $this->requireUser();
+        $requestId = $this->positiveInt($requestId);
+        $tail = $this->positiveInt($tail);
+        if ($tail > 1000) {
+            $this->invalidParams();
+        }
+        $request = $this->readRequest($userId, $requestId);
+        if ($request['status'] === 'running' && $request['remote_deployment_id'] !== null) {
+            $target = $this->target((int) $request['target_id']);
+            if ((int) $target['project_id'] !== (int) $request['project_id']) {
+                $this->problem(self::NOT_PERMITTED, 'target');
+            }
+
+            return $this->backendRead($target, 'deploy:live', static function (
+                BackendInterface $backend,
+                #[\SensitiveParameter] string $key,
+            ) use ($target, $request, $tail): string {
+                $values = EnvDiff::values($backend->env($target));
+                $log = $backend->log($request['remote_deployment_id'], $tail);
+
+                return self::scrubLiveLog($log, $key, $values, $tail);
+            });
+        }
+
+        return implode('', self::tailLines($request['log_tail'] ?? '', $tail));
+    }
+
+    public function envKeys(mixed $targetId): array
+    {
+        $userId = $this->requireUser();
+        $target = $this->target($this->positiveInt($targetId));
+        $this->requireRead($userId, (int) $target['project_id']);
+
+        return $this->backendRead($target, 'deploy:target', static fn (BackendInterface $backend): array =>
+            array_keys(EnvDiff::parse($backend->env($target))['values']),
+        );
+    }
+
+    public function run(mixed $taskId, mixed $targetId, mixed $redeploy): array
+    {
+        $userId = $this->requireUser();
+        $taskId = $this->positiveInt($taskId);
+        $targetId = $this->positiveInt($targetId);
+        if (!is_bool($redeploy)) {
+            $this->invalidParams();
+        }
+
+        return $this->call(fn (): array => $this->container['deployRequestService']->run($userId, $taskId, $targetId, $redeploy));
+    }
+
+    public function env(mixed $taskId, mixed $targetId, #[\SensitiveParameter] mixed $set, mixed $unset): array
+    {
+        $userId = $this->requireUser();
+        $taskId = $this->positiveInt($taskId);
+        $targetId = $this->positiveInt($targetId);
+        if (!is_array($set) || !is_array($unset) || !array_is_list($unset) || ($set === [] && $unset === [])) {
+            $this->invalidParams();
+        }
+
+        return $this->call(fn (): array => $this->container['deployRequestService']->env($userId, $taskId, $targetId, $set, $unset));
+    }
+
+    public function cancel(mixed $requestId): array
+    {
+        $userId = $this->requireUser();
+        $requestId = $this->positiveInt($requestId);
+
+        return $this->call(fn (): array => $this->container['deployRequestService']->cancel($userId, $requestId));
+    }
+
+    public function withdraw(mixed $requestId): array
+    {
+        $userId = $this->requireUser();
+        $requestId = $this->positiveInt($requestId);
+
+        return $this->call(fn (): array => $this->container['deployRequestService']->withdraw($userId, $requestId));
+    }
+
+    private function needsRefresh(#[\SensitiveParameter] array $request, int $now): bool
+    {
+        if ($request['refreshed_at'] !== null && $now - (int) $request['refreshed_at'] < self::REFRESH_INTERVAL) {
+            return false;
+        }
+
+        return in_array($request['status'], ['queued', 'running'], true)
+            || ($request['status'] === 'pending_approval' && $request['expires_at'] !== null && $request['expires_at'] <= $now);
+    }
+
+    private function refresh(int $requestId, int $targetId): void
+    {
+        $outcome = $this->container['deployTargets']->withLock($targetId, function (?array $target) use ($requestId): Closure|BackendException|null {
+            $request = $this->container['deployRequests']->getById($requestId, forUpdate: true);
+            $now = ($this->container['deployClock'])();
+            if ($request === null || !$this->needsRefresh($request, $now)) {
+                return null;
+            }
+            unset($request['sealed_values']);
+            $pdo = $this->container['db']->getConnection();
+            $pdo->prepare('UPDATE deploy_requests SET refreshed_at = ? WHERE id = ?')->execute([$now, $requestId]);
+
+            // Foreman's public entry point advances the global cursor. Reuse its per-request
+            // operation under the same target lock for the on-demand refresh.
+            $follow = new ReflectionMethod(Follower::class, 'follow');
+            $connections = [];
+            try {
+                $note = $follow->invokeArgs(new Follower($this->container), [
+                    $request, $target, $now + self::FOLLOW_BUDGET, &$connections,
+                ]);
+
+                return $note ?: null;
+            } catch (BackendException $e) {
+                // Commit the attempt timestamp even when the backend is temporarily unavailable.
+                return $e;
+            }
+        });
+        if ($outcome instanceof BackendException) {
+            if ($outcome->reason() === 'target') {
+                $this->problem(self::NOT_PERMITTED, 'target');
+            }
+            throw $outcome;
+        }
+        if ($outcome !== null) {
+            try {
+                $outcome();
+            } catch (Throwable) {
+                $this->container['logger']->warning('task_note_write_failed');
+            }
+        }
+    }
+
+    private static function scrubLiveLog(
+        #[\SensitiveParameter] string $log,
+        #[\SensitiveParameter] string $key,
+        #[\SensitiveParameter] array $values,
+        int $tail,
+    ): string {
+        if ($tail <= 200) {
+            return implode('', self::tailLines(Scrubber::scrub($log, $key, $values), $tail));
+        }
+
+        // Strip ANSI across the whole log before chunking into the scrubber's storage limit.
+        $stripAnsi = new ReflectionMethod(Scrubber::class, 'stripAnsi');
+        $result = '';
+        foreach (array_chunk(self::tailLines($stripAnsi->invoke(null, $log), $tail), 200) as $lines) {
+            $result .= Scrubber::scrub(implode('', $lines), $key, $values);
+        }
+
+        return $result;
+    }
+
+    private static function tailLines(#[\SensitiveParameter] string $log, int $tail): array
+    {
+        $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
+
+        return array_slice($lines, -$tail);
+    }
+
+    private function readRequest(int $userId, int $requestId): array
+    {
+        $request = $this->container['db']->table('deploy_requests')
+            ->columns(...[...self::SUMMARY_FIELDS, 'project_id', 'log_tail', 'refreshed_at', 'expires_at'])
+            ->eq('id', $requestId)->findOne();
+        if ($request === null) {
+            $this->problem(self::CONFLICT, 'wrong_state');
+        }
+        $this->requireRead($userId, (int) $request['project_id']);
+
+        return $request;
+    }
+
+    private function target(int $targetId): array
+    {
+        $target = $this->container['db']->table('deploy_targets')->eq('id', $targetId)->findOne();
+        if ($target === null) {
+            $this->problem(self::NOT_PERMITTED, 'target');
+        }
+
+        return $target;
+    }
+
+    private function summary(array $request): array
+    {
+        $summary = array_intersect_key($request, array_flip(self::SUMMARY_FIELDS));
+        foreach (['id', 'task_id', 'target_id', 'requested_by', 'approved_by', 'created_at', 'finished_at'] as $field) {
+            $summary[$field] = $request[$field] === null ? null : (int) $request[$field];
+        }
+        $keys = json_decode($request['env_keys'] ?? '[]', true, flags: JSON_THROW_ON_ERROR);
+        $summary['env_keys'] = array_map(static fn (array $key): array => ['op' => $key['op']], $keys);
+
+        return $summary;
+    }
+
+    private function backendRead(array $target, string $jobRef, Closure $operation): mixed
+    {
+        return $this->call(function () use ($target, $jobRef, $operation): mixed {
+            $connection = $this->container['deployConnections']->getById((int) $target['connection_id']);
+            if ($connection === null) {
+                $this->problem(self::NOT_PERMITTED, 'target');
+            }
+            if ($connection['last_check_status'] === 'version_too_old') {
+                $this->problem(self::BACKEND_UNAVAILABLE, 'version_too_old');
+            }
+
+            $key = $this->container['deployKeySource']->key($connection['vault_ref'], $jobRef);
+            $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
+
+            return $operation($backend, $key);
+        });
+    }
+
+    private function requireUser(): int
+    {
+        $userId = (int) $this->container['userSession']->getId();
+        if ($userId <= 0 || (isset($this->container['api']) && $this->container['api']->getUsername() === 'jsonrpc')) {
+            throw new AccessDeniedException();
+        }
+
+        return $userId;
+    }
+
+    private function requireRead(int $userId, int $projectId): void
+    {
+        // The project membership check is the same as cancellation, with viewers also allowed to read.
+        $denial = $this->access->canCancel($userId, ['project_id' => $projectId]);
+        if (($denial !== null && $denial !== 'role') || !$this->container['projectModel']->getById($projectId)) {
+            $this->problem(self::NOT_PERMITTED, 'project');
+        }
+    }
+
+    private function positiveInt(mixed $value): int
+    {
+        if (!is_int($value) || $value < 1) {
+            $this->invalidParams();
+        }
+
+        return $value;
+    }
+
+    private function call(Closure $operation): mixed
+    {
+        try {
+            return $operation();
+        } catch (ResponseException $e) {
+            throw $e;
+        } catch (DomainException $e) {
+            $this->problem($e->getCode(), $e->getMessage());
+        } catch (KeyUnavailable) {
+            $this->problem(self::BACKEND_UNAVAILABLE, 'key_unavailable');
+        } catch (SealError) {
+            $this->problem(self::BACKEND_UNAVAILABLE, 'seal_error');
+        } catch (BackendException $e) {
+            $this->problem(self::BACKEND_UNAVAILABLE, $e->reason());
+        } catch (Throwable $e) {
+            if ($e instanceof InvalidArgumentException && $e->getMessage() === 'bad_env') {
+                $this->invalidParams();
+            }
+            $this->container['logger']->warning(get_class($e));
+            throw new ResponseException('Internal error', -32603);
+        }
+    }
+
+    private function invalidParams(): never
+    {
+        throw new ResponseException('Invalid params', -32602);
+    }
+
+    private function problem(int $code, string $reason): never
+    {
+        if (!in_array($reason, self::REASONS[$code] ?? [], true)) {
+            throw new ResponseException('Internal error', -32603);
+        }
+
+        $message = match ($code) {
+            self::NOT_PERMITTED => 'not_permitted',
+            self::BACKEND_UNAVAILABLE => 'backend_unavailable',
+            self::CONFLICT => 'conflict',
+        };
+        throw new ResponseException($message, $code, null, ['reason' => $reason]);
+    }
+}
