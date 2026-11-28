@@ -13,6 +13,7 @@ use Kanboard\Plugin\Deploy\Model\RequestModel;
 use Kanboard\Plugin\Deploy\Model\SealKeyFile;
 use Kanboard\Plugin\Deploy\Model\Sealer;
 use Kanboard\Plugin\Deploy\Model\TargetModel;
+use Kanboard\Plugin\Deploy\Service\ApprovalService;
 use Kanboard\Plugin\Deploy\Service\RequestService;
 
 class Plugin extends Base
@@ -48,6 +49,9 @@ class Plugin extends Base
         }
         if (! isset($this->container['deployRequestService'])) {
             $this->container['deployRequestService'] = static fn ($container): RequestService => new RequestService($container);
+        }
+        if (! isset($this->container['deployApprovals'])) {
+            $this->container['deployApprovals'] = static fn ($container): ApprovalService => new ApprovalService($container);
         }
         if (isset($this->container['cli'])) {
             $this->container['cli']->add(new CheckCommand($this->container));
