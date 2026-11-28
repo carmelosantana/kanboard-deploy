@@ -11,7 +11,7 @@ function version_1($pdo): void
         name VARCHAR(100) NOT NULL,
         backend VARCHAR(20) NOT NULL,
         base_url VARCHAR(255) NOT NULL,
-        allow_http INTEGER NOT NULL DEFAULT 0,
+        allow_private INTEGER NOT NULL DEFAULT 0,
         vault_ref VARCHAR(160) NOT NULL,
         backend_version VARCHAR(64) NULL,
         key_role VARCHAR(20) NULL,

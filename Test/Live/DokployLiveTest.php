@@ -29,7 +29,7 @@ class DokployLiveTest extends Base
         }
         $this->assertNotSame('', $key, 'no API_KEY= line in the key file');
 
-        $backend = (new BackendRegistry())->get('dokploy', ['base_url' => $url, 'allow_http' => 1], $key);
+        $backend = (new BackendRegistry())->get('dokploy', ['base_url' => $url, 'allow_private' => 1], $key);
 
         $check = $backend->check();
         $this->assertNotNull($check->version, 'Dokploy version unreadable');

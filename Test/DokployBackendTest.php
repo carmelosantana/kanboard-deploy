@@ -18,7 +18,7 @@ final class DokployBackendTest extends Base
 {
     private const KEY = 'test-key-0123456789abcdef';
     private const TOKEN = 'kb-deploy:0:0123456789abcdef';
-    private const CONNECTION = ['base_url' => 'https://dokploy.example/prefix/', 'allow_http' => 0];
+    private const CONNECTION = ['base_url' => 'https://dokploy.example/prefix/', 'allow_private' => 0];
     private const APP = ['service_kind' => 'application', 'service_id' => 'app-1'];
     private const COMPOSE = ['service_kind' => 'compose', 'service_id' => 'compose-1'];
 

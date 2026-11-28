@@ -2,6 +2,7 @@
 
 namespace Kanboard\Plugin\Deploy\Backend\Http;
 
+use Closure;
 use JsonException;
 use Kanboard\Plugin\Deploy\Backend\BackendException;
 
@@ -10,10 +11,20 @@ final class StreamTransport implements Transport
     private const ERROR_BODY_CAP = 8192;
     private const SUCCESS_BODY_CAP = 4 * 1024 * 1024;
 
+    /** @var Closure(string): list<string> */
+    private readonly Closure $resolver;
+
+    /** @var Closure(string, resource): (resource|false) */
+    private readonly Closure $opener;
+
     public function __construct(
-        private readonly bool $allowHttp = false,
+        private readonly bool $allowPrivate = false,
         private readonly float $timeout = 8,
+        ?callable $resolver = null,
+        ?callable $opener = null,
     ) {
+        $this->resolver = ($resolver ?? self::resolve(...))(...);
+        $this->opener = ($opener ?? static fn (string $url, $context) => fopen($url, 'r', false, $context))(...);
     }
 
     public function get(string $url, array $query, #[\SensitiveParameter] string $key): mixed
@@ -50,7 +61,8 @@ final class StreamTransport implements Transport
         }, E_WARNING);
 
         try {
-            $url = $this->validatedUrl($url, $headers);
+            [$url, $hostHeader, $tlsPeer] = $this->validatedUrl($url);
+            $headers[] = 'Host: '.$hostHeader;
             if ($method === 'POST') {
                 $headers[] = 'Content-Type: application/json';
                 try {
@@ -64,9 +76,19 @@ final class StreamTransport implements Transport
             }
 
             $options['header'] = $headers;
-            $context = stream_context_create(['http' => $options]);
+            $contextOptions = ['http' => $options];
+            if ($tlsPeer !== null) {
+                $contextOptions['ssl'] = [
+                    'peer_name' => $tlsPeer,
+                    'SNI_enabled' => true,
+                    'verify_peer' => true,
+                    'verify_peer_name' => true,
+                ];
+            }
+            $context = stream_context_create($contextOptions);
+            $wrapperTimedOut = false;
             $started = hrtime(true);
-            $stream = fopen($url, 'rb', false, $context);
+            $stream = ($this->opener)($url, $context);
             if ($stream === false) {
                 // The wrapper can report timeouts while reading headers as a generic open failure.
                 $timedOut = $wrapperTimedOut || (hrtime(true) - $started) / 1e9 >= $this->timeout;
@@ -100,8 +122,14 @@ final class StreamTransport implements Transport
         return $this->decode(new Response($status, $body), $method, $key, $errorKeys);
     }
 
-    private function validatedUrl(string $url, array &$headers): string
+    /** @return array{string, string, ?string} Pinned URL, Host header value and TLS peer name. */
+    private function validatedUrl(string $url): array
     {
+        // An unbracketed IPv6 authority is a literal with no port.
+        if (preg_match('~^(https?://)([^/?#]+)~i', $url, $match)
+            && filter_var($match[2], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            $url = $match[1].'['.$match[2].']'.substr($url, strlen($match[0]));
+        }
         if (!filter_var($url, FILTER_VALIDATE_URL) || str_contains($url, '\\')) {
             throw new BackendException('insecure_url');
         }
@@ -112,54 +140,79 @@ final class StreamTransport implements Transport
             throw new BackendException('insecure_url');
         }
 
-        $url = explode('#', $url, 2)[0];
-        if ($scheme === 'https') {
-            return $url;
-        }
-        if ($scheme !== 'http' || !$this->allowHttp) {
+        if ($scheme !== 'https' && !($scheme === 'http' && $this->allowPrivate)) {
             throw new BackendException('insecure_url');
         }
 
         $host = $parts['host'];
         $literal = str_starts_with($host, '[') ? substr($host, 1, -1) : $host;
-        if (filter_var($literal, FILTER_VALIDATE_IP)) {
-            if (!self::isPrivate($literal)) {
-                throw new BackendException('insecure_url');
-            }
-            return $url;
-        }
-
-        $addresses = gethostbynamel($host);
+        $addresses = filter_var($literal, FILTER_VALIDATE_IP) ? [$literal] : ($this->resolver)($host);
         if (!$addresses) {
             throw new BackendException('insecure_url');
         }
         foreach ($addresses as $address) {
-            if (!self::isPrivate($address)) {
+            $kind = self::classifyAddress($address);
+            if ($kind === 'blocked'
+                || ($kind === 'private' && !$this->allowPrivate)
+                || ($scheme === 'http' && $kind !== 'private')) {
                 throw new BackendException('insecure_url');
             }
         }
 
-        // Use a checked address for the request so the wrapper cannot resolve the hostname again.
+        // Use a checked address to open the stream and the original host for HTTP and TLS.
+        $address = $addresses[0];
+        $pinnedHost = str_contains($address, ':') ? '['.$address.']' : $address;
         $port = isset($parts['port']) ? ':'.$parts['port'] : '';
-        $headers[] = 'Host: '.$host.$port;
         $query = isset($parts['query']) ? '?'.$parts['query'] : '';
-        return 'http://'.$addresses[0].$port.($parts['path'] ?? '/').$query;
+        $pinnedUrl = $scheme.'://'.$pinnedHost.$port.($parts['path'] ?? '/').$query;
+        return [$pinnedUrl, $host.$port, $scheme === 'https' ? $literal : null];
     }
 
-    private static function isPrivate(string $address): bool
+    /** @return list<string> */
+    private static function resolve(string $host): array
+    {
+        return array_merge(
+            gethostbynamel($host) ?: [],
+            array_column(dns_get_record($host, DNS_AAAA) ?: [], 'ipv6'),
+        );
+    }
+
+    private static function classifyAddress(string $address): string
     {
         $bytes = inet_pton($address);
-        if (strlen($bytes) === 4) {
-            $first = ord($bytes[0]);
-            $second = ord($bytes[1]);
-
-            return $first === 127 || $first === 10
-                || ($first === 172 && $second >= 16 && $second <= 31)
-                || ($first === 192 && $second === 168);
+        if ($bytes === false) {
+            return 'blocked';
         }
 
-        return $bytes === str_repeat("\x00", 15)."\x01"
-            || (ord($bytes[0]) & 0xfe) === 0xfc;
+        if (str_starts_with($bytes, str_repeat("\x00", 10)."\xff\xff")
+            || str_starts_with($bytes, "\x00\x64\xff\x9b".str_repeat("\x00", 8))) {
+            $bytes = substr($bytes, 12);
+        } elseif (str_starts_with($bytes, "\x00\x64\xff\x9b\x00\x01")) {
+            // The /48 NAT64 format splits IPv4 around the reserved octet at offset 8.
+            $bytes = substr($bytes, 6, 2).substr($bytes, 9, 2);
+        }
+
+        $first = ord($bytes[0]);
+        $second = ord($bytes[1]);
+        if (strlen($bytes) === 4) {
+            return match (true) {
+                $first === 0, $first >= 224,
+                $first === 169 && $second === 254,
+                $first === 100 && ($second & 0xc0) === 64,
+                substr($bytes, 0, 3) === "\xc0\x00\x00" => 'blocked',
+                $first === 127, $first === 10,
+                $first === 172 && ($second & 0xf0) === 16,
+                $first === 192 && $second === 168 => 'private',
+                default => 'public',
+            };
+        }
+
+        return match (true) {
+            $bytes === str_repeat("\x00", 16), $first === 0xff,
+            $first === 0xfe && $second >= 0x80 => 'blocked',
+            $bytes === str_repeat("\x00", 15)."\x01", ($first & 0xfe) === 0xfc => 'private',
+            default => 'public',
+        };
     }
 
     private function status(#[\SensitiveParameter] array $headers): int

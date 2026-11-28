@@ -190,9 +190,110 @@ final class StreamTransportTest extends Base
     public function testHttpOptInStillRejectsPublicHosts(): void
     {
         // Killed by skipping the host check.
-        $transport = new StreamTransport(true);
+        $transport = new StreamTransport(true, resolver: static fn (string $host): array => ['93.184.216.34']);
         $exception = $this->failure(fn () => $transport->get('http://example.com', [], self::KEY));
         $this->assertSame('insecure_url', $exception->reason());
+    }
+
+    /** @dataProvider rejectedAddresses */
+    public function testRejectsDisallowedAddressesBeforeOpening(
+        string $host,
+        array $addresses,
+        bool $allowPrivate,
+        string $scheme = 'https',
+    ): void {
+        $opened = false;
+        $transport = new StreamTransport(
+            allowPrivate: $allowPrivate,
+            resolver: static fn (string $name): array => $addresses,
+            opener: static function () use (&$opened): false {
+                $opened = true;
+                return false;
+            },
+        );
+
+        $exception = $this->failure(fn () => $transport->get($scheme.'://'.$host.'/api', [], self::KEY));
+        $this->assertFalse($opened);
+        $this->assertSame('insecure_url', $exception->reason());
+    }
+
+    public static function rejectedAddresses(): array
+    {
+        // Killed by skipping the HTTPS check, checking only the first answer, or accepting a blocked range.
+        return [
+            'metadata with opt-in' => ['metadata.test', ['169.254.169.254'], true],
+            'private without opt-in' => ['lan.test', ['10.0.0.5'], false],
+            'mixed public and private' => ['dokploy.example', ['93.184.216.34', '10.0.0.1'], false],
+            'HTTP mixed private and public' => ['dokploy.example', ['10.0.0.1', '2606:4700::1'], true, 'http'],
+            'mixed public and blocked IPv6' => ['dokploy.example', ['93.184.216.34', 'fe80::1'], true],
+            'no DNS answers' => ['dokploy.example', [], true],
+            'invalid DNS answer' => ['dokploy.example', ['93.184.216.34', 'invalid'], true],
+            'IPv4 this network' => ['blocked.test', ['0.1.2.3'], true],
+            'IPv4 shared address space' => ['blocked.test', ['100.127.0.1'], true],
+            'IPv4 protocol assignments' => ['blocked.test', ['192.0.0.8'], true],
+            'IPv4 multicast' => ['blocked.test', ['224.0.0.1'], true],
+            'IPv4 reserved' => ['blocked.test', ['240.0.0.1'], true],
+            'IPv4 broadcast' => ['blocked.test', ['255.255.255.255'], true],
+            'IPv6 unspecified' => ['blocked.test', ['::'], true],
+            'IPv6 multicast' => ['blocked.test', ['ff02::1'], true],
+            'IPv6 site local' => ['blocked.test', ['fec0::1'], true],
+            'IPv6 mapped loopback' => ['blocked.test', ['::ffff:127.0.0.1'], false],
+            'IPv6 NAT64 metadata' => ['blocked.test', ['64:ff9b::a9fe:a9fe'], true],
+            'IPv6 local-use NAT64 metadata' => ['blocked.test', ['64:ff9b:1:a9fe:a9:fe00::'], true],
+        ];
+    }
+
+    /** @dataProvider pinnedAddresses */
+    public function testHttpsPinsTheAddressAndVerifiesTheOriginalHost(
+        string $urlHost,
+        array $addresses,
+        bool $allowPrivate,
+        string $pinnedHost,
+        string $peerName,
+        array $expectedLookups,
+        ?string $hostHeader = null,
+    ): void {
+        // Killed by passing a hostname to the opener, resolving twice, or checking TLS against the pinned IP.
+        $lookups = [];
+        $openedUrl = null;
+        $options = [];
+        $transport = new StreamTransport(
+            allowPrivate: $allowPrivate,
+            resolver: static function (string $host) use ($addresses, &$lookups): array {
+                $lookups[] = $host;
+                return $addresses;
+            },
+            opener: static function (string $url, $context) use (&$openedUrl, &$options): false {
+                $openedUrl = $url;
+                $options = stream_context_get_options($context);
+                return false;
+            },
+        );
+        $url = 'https://'.$urlHost.'/dokploy/api?keep=1#fragment';
+        $exception = $this->failure(fn () => $transport->get($url, ['a' => 'b c'], self::KEY));
+
+        $this->assertSame('unreachable', $exception->reason());
+        $this->assertSame($expectedLookups, $lookups);
+        $this->assertSame('https://'.$pinnedHost.'/dokploy/api?keep=1&a=b%20c', $openedUrl);
+        $this->assertTrue(in_array('Host: '.($hostHeader ?? $urlHost), $options['http']['header'], true));
+        $this->assertSame($peerName, $options['ssl']['peer_name']);
+        $this->assertTrue($options['ssl']['SNI_enabled']);
+        $this->assertTrue($options['ssl']['verify_peer']);
+        $this->assertTrue($options['ssl']['verify_peer_name']);
+        $this->assertSame(0, $options['http']['follow_location']);
+        $this->assertArrayNotHasKey('proxy', $options['http']);
+    }
+
+    public static function pinnedAddresses(): array
+    {
+        return [
+            'private with opt-in' => ['lan.test', ['10.0.0.5'], true, '10.0.0.5', 'lan.test', ['lan.test']],
+            'public with port' => ['dokploy.example:8443', ['93.184.216.34', '93.184.216.35'], false, '93.184.216.34:8443', 'dokploy.example', ['dokploy.example']],
+            'public IPv6' => ['dokploy.example', ['2606:4700::1'], false, '[2606:4700::1]', 'dokploy.example', ['dokploy.example']],
+            'literal IPv4' => ['93.184.216.34', [], false, '93.184.216.34', '93.184.216.34', []],
+            'literal IPv6' => ['[::1]', [], true, '[::1]', '::1', []],
+            'unbracketed IPv6' => ['::1', [], true, '[::1]', '::1', [], '[::1]'],
+        ];
     }
 
     private function startStub(): StubServer

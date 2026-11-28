@@ -15,7 +15,7 @@ final class ConnectionModelTest extends Base
         'name' => 'Local Dokploy',
         'base_url' => 'https://deploy.example.test/dokploy///',
         'vault_ref' => 'vault://42/api-key',
-        'allow_http' => false,
+        'allow_private' => false,
     ];
 
     protected function setUp(): void
@@ -35,7 +35,7 @@ final class ConnectionModelTest extends Base
         $this->assertSame('dokploy', $row['backend']);
         $this->assertSame('https://deploy.example.test/dokploy', $row['base_url']);
         $this->assertSame('vault://42/api-key', $row['vault_ref']);
-        $this->assertSame(0, (int) $row['allow_http']);
+        $this->assertSame(0, (int) $row['allow_private']);
         $this->assertSame($this->users['admin'], (int) $row['created_by']);
         $this->assertSame(1764000000, (int) $row['created_at']);
     }
@@ -48,12 +48,12 @@ final class ConnectionModelTest extends Base
             $id = $model->create([
                 'name' => $name,
                 'base_url' => 'http://127.0.0.1:3300/',
-                'allow_http' => true,
+                'allow_private' => true,
             ] + self::INPUT, $this->users['admin']);
             $row = $model->getById($id);
             $this->assertSame($name, $row['name']);
             $this->assertSame('http://127.0.0.1:3300', $row['base_url']);
-            $this->assertSame(1, (int) $row['allow_http']);
+            $this->assertSame(1, (int) $row['allow_private']);
         }
     }
 
@@ -82,7 +82,7 @@ final class ConnectionModelTest extends Base
             'fragment in URL' => [['base_url' => 'https://deploy.example.test#fragment']],
             'overlong URL' => [['base_url' => 'https://deploy.example.test/'.str_repeat('x', 255)]],
             'HTTP without opt-in' => [['base_url' => 'http://127.0.0.1:3300']],
-            'other scheme' => [['base_url' => 'ftp://deploy.example.test', 'allow_http' => true]],
+            'other scheme' => [['base_url' => 'ftp://deploy.example.test', 'allow_private' => true]],
             'zero entry' => [['vault_ref' => 'vault://0/key']],
             'empty field' => [['vault_ref' => 'vault://42/']],
             'trailing newline' => [['vault_ref' => "vault://42/key\n"]],

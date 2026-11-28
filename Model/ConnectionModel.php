@@ -25,8 +25,8 @@ final class ConnectionModel
             throw new InvalidArgumentException('Invalid connection name');
         }
 
-        $allowHttp = in_array($input['allow_http'] ?? false, [true, 1, '1'], true);
-        $url = $this->normalizeUrl($input['base_url'] ?? null, $allowHttp);
+        $allowPrivate = in_array($input['allow_private'] ?? false, [true, 1, '1'], true);
+        $url = $this->normalizeUrl($input['base_url'] ?? null, $allowPrivate);
 
         $ref = $input['vault_ref'] ?? null;
         if (!is_string($ref) || preg_match(self::REF, $ref) !== 1) {
@@ -37,7 +37,7 @@ final class ConnectionModel
             'name' => $name,
             'backend' => 'dokploy',
             'base_url' => $url,
-            'allow_http' => (int) $allowHttp,
+            'allow_private' => (int) $allowPrivate,
             'vault_ref' => $ref,
             'created_by' => $actorId,
             'created_at' => ($this->container['deployClock'])(),
@@ -99,7 +99,7 @@ final class ConnectionModel
         ]);
     }
 
-    private function normalizeUrl(mixed $value, bool $allowHttp): string
+    private function normalizeUrl(mixed $value, bool $allowPrivate): string
     {
         $url = is_string($value) ? rtrim($value, '/') : '';
         $parts = parse_url($url);
@@ -108,7 +108,7 @@ final class ConnectionModel
             !filter_var($url, FILTER_VALIDATE_URL) || strlen($url) > 255
             || str_contains($url, '\\')
             || isset($parts['user']) || isset($parts['query']) || isset($parts['fragment'])
-            || ($scheme !== 'https' && !($scheme === 'http' && $allowHttp))
+            || ($scheme !== 'https' && !($scheme === 'http' && $allowPrivate))
         ) {
             throw new InvalidArgumentException('Invalid connection URL');
         }

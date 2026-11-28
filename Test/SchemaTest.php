@@ -52,7 +52,7 @@ final class SchemaTest extends Base
             'name' => 'Local Dokploy',
             'backend' => 'dokploy',
             'base_url' => 'https://deploy.example.test',
-            'allow_http' => 0,
+            'allow_private' => 0,
             'vault_ref' => 'vault://1/key',
             'backend_version' => null,
             'key_role' => null,
@@ -61,7 +61,7 @@ final class SchemaTest extends Base
             'created_by' => $this->users['admin'],
             'created_at' => 1764000000,
         ], $connection);
-        $this->assertContains($connection['allow_http'], [0, '0']);
+        $this->assertContains($connection['allow_private'], [0, '0']);
 
         $this->assertEquals([
             'connection_id' => $this->connection,

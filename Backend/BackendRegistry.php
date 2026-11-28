@@ -23,8 +23,8 @@ final class BackendRegistry
             throw new InvalidArgumentException('Missing deploy backend URL');
         }
 
-        $allowHttp = in_array($connection['allow_http'] ?? false, [true, 1, '1'], true);
-        $transport = $this->transport ?? new StreamTransport($allowHttp);
+        $allowPrivate = in_array($connection['allow_private'] ?? false, [true, 1, '1'], true);
+        $transport = $this->transport ?? new StreamTransport($allowPrivate);
 
         return new DokployBackend(new DokployClient($connection['base_url'], $key, $transport));
     }
