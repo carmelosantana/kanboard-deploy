@@ -78,8 +78,7 @@ function version_2($pdo): void
         INDEX deploy_requests_task_idx (task_id),
         INDEX deploy_requests_status_expiry_idx (status, expires_at),
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
-        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-        FOREIGN KEY (target_id) REFERENCES deploy_targets(id) ON DELETE RESTRICT
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     ) ENGINE=InnoDB CHARSET=utf8mb4');
 
     $pdo->exec('CREATE TABLE IF NOT EXISTS deploy_events (

@@ -2,6 +2,7 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
+use DomainException;
 use JsonException;
 use KanboardTests\units\Base;
 use LogicException;
@@ -171,6 +172,84 @@ final class RequestModelTest extends Base
         }
     }
 
+    public function testCancellationAppendsOneCancelSentEventByTheCancellingUser(): void
+    {
+        $model = $this->container['deployRequests'];
+        $id = $model->create($this->fields + ['status' => 'approved']);
+        $model->transition($id, 'queued', null);
+        $actor = $this->users['manager'];
+        $model->transition($id, 'cancelled', $actor, ['finished_at' => 1764000000], [], 'cancel_sent');
+
+        $events = $this->container['deployEvents']->forRequest($id);
+        $this->assertSame(['requested', 'submitted', 'cancel_sent'], array_column($events, 'event'));
+        $this->assertEquals($actor, $events[2]['actor_id']);
+        $this->assertSame('cancelled', $this->request($id)['status']);
+    }
+
+    public function testTransitionRejectsUnknownEventWithoutChangingTheRequest(): void
+    {
+        $model = $this->container['deployRequests'];
+        $id = $model->create($this->fields + ['status' => 'approved']);
+        try {
+            $model->transition($id, 'queued', null, [], [], 'unknown');
+            $this->fail('Transition accepted an unknown event');
+        } catch (LogicException $e) {
+            $this->assertSame('bad_event', $e->getMessage());
+        }
+        $this->assertSame('approved', $this->request($id)['status']);
+        $this->assertCount(1, $this->container['deployEvents']->forRequest($id));
+    }
+
+    public function testCreateAndTransitionJoinAnOuterTransaction(): void
+    {
+        $db = $this->container['db'];
+        $pdo = $db->getConnection();
+        $model = $this->container['deployRequests'];
+        $pdo->beginTransaction();
+        try {
+            $id = $model->create($this->fields + ['status' => 'pending_approval']);
+            $model->transition($id, 'approved', $this->users['manager']);
+            $this->assertTrue($pdo->inTransaction());
+            $this->assertSame('approved', $this->request($id)['status']);
+            $this->assertCount(2, $this->container['deployEvents']->forRequest($id));
+        } finally {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
+        $this->assertSame(0, $db->table('deploy_requests')->count());
+        $this->assertSame(0, $db->table('deploy_events')->count());
+    }
+
+    public function testRemovingTargetWithAnActiveRequestIsRefused(): void
+    {
+        $model = $this->container['deployRequests'];
+        $id = $model->create($this->fields + ['status' => 'pending_approval']);
+        $target = $this->fields['target_id'];
+        foreach (['approved', 'queued', 'running'] as $next) {
+            $this->assertTargetBusy($target);
+            $model->transition($id, $next, null);
+        }
+        $this->assertTargetBusy($target);
+    }
+
+    public function testRemovingTargetAfterRequestCompletesPreservesRequestAndEvents(): void
+    {
+        $model = $this->container['deployRequests'];
+        $id = $model->create($this->fields + ['status' => 'approved']);
+        $model->transition($id, 'queued', null);
+        $model->transition($id, 'done', null);
+        $target = $this->fields['target_id'];
+        $this->container['deployTargets']->remove($target);
+
+        $this->assertSame(0, $this->container['db']->table('deploy_targets')->eq('id', $target)->count());
+        $this->assertEquals($target, $this->request($id)['target_id']);
+        $this->assertSame(
+            ['requested', 'submitted', 'finished'],
+            array_column($this->container['deployEvents']->forRequest($id), 'event'),
+        );
+    }
+
     public function testZeroAffectedRowsRaiseStaleStatusWithoutAnEvent(): void
     {
         if (DB_DRIVER !== 'sqlite') {
@@ -209,6 +288,17 @@ final class RequestModelTest extends Base
 
         $raw = $this->container['db']->table('deploy_events')->eq('id', $rows[1]['id'])->findOne();
         $this->assertSame(['expires_at' => 1764086400], json_decode($raw['data'], true, flags: JSON_THROW_ON_ERROR));
+    }
+
+    private function assertTargetBusy(int $target): void
+    {
+        try {
+            $this->container['deployTargets']->remove($target);
+            $this->fail('Target removal accepted a request in flight');
+        } catch (DomainException $e) {
+            $this->assertSame('target_busy', $e->getMessage());
+        }
+        $this->assertSame(1, $this->container['db']->table('deploy_targets')->eq('id', $target)->count());
     }
 
     private function request(int $id): array

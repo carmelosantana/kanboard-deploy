@@ -71,8 +71,7 @@ function version_2($pdo): void
         log_tail TEXT NULL,
         refreshed_at BIGINT NULL,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
-        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-        FOREIGN KEY (target_id) REFERENCES deploy_targets(id) ON DELETE RESTRICT
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     )');
     $pdo->exec('CREATE INDEX IF NOT EXISTS deploy_requests_target_status_idx ON deploy_requests(target_id, status)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS deploy_requests_task_idx ON deploy_requests(task_id)');

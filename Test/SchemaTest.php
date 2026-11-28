@@ -159,23 +159,19 @@ final class SchemaTest extends Base
         }
     }
 
-    public function testTargetForeignKeyRestrictsDeletion(): void
+    public function testRequestsHaveNoForeignKeyToTargets(): void
     {
-        $this->insertRequestWithEvent();
         $pdo = $this->container['db']->getConnection();
-        $deleteRule = match (DB_DRIVER) {
-            'mysql' => $pdo->query("SELECT delete_rule FROM information_schema.referential_constraints
+        $foreignKey = match (DB_DRIVER) {
+            'mysql' => $pdo->query("SELECT 1 FROM information_schema.referential_constraints
                 WHERE constraint_schema = DATABASE() AND table_name = 'deploy_requests'
                 AND referenced_table_name = 'deploy_targets'")->fetchColumn(),
-            'postgres' => $pdo->query("SELECT CASE confdeltype WHEN 'r' THEN 'RESTRICT' END FROM pg_constraint
+            'postgres' => $pdo->query("SELECT 1 FROM pg_constraint
                 WHERE conrelid = 'deploy_requests'::regclass AND confrelid = 'deploy_targets'::regclass")->fetchColumn(),
-            default => $pdo->query("SELECT on_delete FROM pragma_foreign_key_list('deploy_requests')
+            default => $pdo->query("SELECT 1 FROM pragma_foreign_key_list('deploy_requests')
                 WHERE \"table\" = 'deploy_targets'")->fetchColumn(),
         };
-        $this->assertSame('RESTRICT', $deleteRule);
-        $this->expectException(PDOException::class);
-        $this->expectExceptionCode(DB_DRIVER === 'postgres' ? '23503' : '23000');
-        $pdo->exec('DELETE FROM deploy_targets WHERE id = '.$this->target);
+        $this->assertFalse($foreignKey);
     }
 
     public function testTaskDeletionCascadesToRequestsAndEvents(): void
@@ -187,13 +183,14 @@ final class SchemaTest extends Base
         $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
     }
 
-    public function testProjectDeletionCascadesToRequestsAndEvents(): void
+    public function testProjectDeletionCascadesToRequestsAndEventsAfterTaskMoves(): void
     {
         $db = $this->container['db'];
-        // Keep the task and target out of the deleted project to isolate this foreign key.
-        [$task, $request] = $this->insertRequestWithEvent($this->otherProject);
-        $this->assertTrue($db->table('projects')->eq('id', $this->otherProject)->remove());
-        $this->assertSame(1, $db->table('tasks')->eq('id', $task)->count());
+        [$task, $request] = $this->insertRequestWithEvent();
+        $this->assertTrue($this->container['taskProjectMoveModel']->moveToProject($task, $this->otherProject));
+        $this->assertTrue($db->table('projects')->eq('id', $this->project)->remove());
+        $this->assertSame(1, $db->table('tasks')->eq('id', $task)->eq('project_id', $this->otherProject)->count());
+        $this->assertSame(0, $db->table('deploy_targets')->eq('id', $this->target)->count());
         $this->assertSame(0, $db->table('deploy_requests')->eq('id', $request)->count());
         $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
     }
@@ -223,13 +220,13 @@ final class SchemaTest extends Base
         return $pdo->query($sql)->fetchAll(PDO::FETCH_KEY_PAIR);
     }
 
-    private function insertRequestWithEvent(?int $requestProject = null): array
+    private function insertRequestWithEvent(): array
     {
         $db = $this->container['db'];
         $task = (int) $this->container['taskCreationModel']->create(['title' => 'Deploy', 'project_id' => $this->project]);
         $request = (int) $db->table('deploy_requests')->persist([
             'task_id' => $task,
-            'project_id' => $requestProject ?? $this->project,
+            'project_id' => $this->project,
             'target_id' => $this->target,
             'action' => 'deploy',
             'requested_by' => $this->users['member'],

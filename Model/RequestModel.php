@@ -22,6 +22,11 @@ final class RequestModel
         'running' => ['done', 'error', 'cancelled'],
     ];
 
+    private const EVENTS = [
+        'requested', 'gated', 'approved', 'refused', 'expired', 'withdrawn', 'submitted',
+        'matched', 'status', 'finished', 'env_written', 'cancel_sent', 'lost_run',
+    ];
+
     private const FIXED_FIELDS = [
         'task_id', 'project_id', 'target_id', 'action', 'requested_by', 'via', 'title_token',
         'env_keys', 'env_base_hash', 'expires_at', 'created_at',
@@ -58,11 +63,20 @@ final class RequestModel
         });
     }
 
-    public function transition(int $id, string $to, ?int $actorId, array $set = [], array $eventData = []): void
-    {
+    public function transition(
+        int $id,
+        string $to,
+        ?int $actorId,
+        array $set = [],
+        array $eventData = [],
+        ?string $event = null,
+    ): void {
         $this->checkFields($set, self::MUTABLE_FIELDS);
+        if ($event !== null && ! in_array($event, self::EVENTS, true)) {
+            throw new LogicException('bad_event');
+        }
 
-        $this->transaction(function (PDO $pdo) use ($id, $to, $actorId, $set, $eventData): void {
+        $this->transaction(function (PDO $pdo) use ($id, $to, $actorId, $set, $eventData, $event): void {
             $row = $this->container['db']->table(self::TABLE)->columns('status', 'action')->eq('id', $id)->findOne();
             $from = $row['status'] ?? '';
             if (! in_array($to, self::TRANSITIONS[$from] ?? [], true)) {
@@ -80,7 +94,7 @@ final class RequestModel
                 throw new LogicException('stale_status');
             }
 
-            $event = match ($to) {
+            $event ??= match ($to) {
                 'queued' => 'submitted',
                 'running' => 'matched',
                 'done' => $row['action'] === 'env' ? 'env_written' : 'finished',
@@ -102,6 +116,9 @@ final class RequestModel
     private function transaction(Closure $operation): mixed
     {
         $pdo = $this->container['db']->getConnection();
+        if ($pdo->inTransaction()) {
+            return $operation($pdo);
+        }
         $pdo->beginTransaction();
         try {
             $result = $operation($pdo);

@@ -107,6 +107,13 @@ final class TargetModel
 
     public function remove(int $targetId): void
     {
-        $this->container['db']->table(self::TABLE)->eq('id', $targetId)->remove();
+        $db = $this->container['db'];
+        if ($db->table('deploy_requests')
+            ->eq('target_id', $targetId)
+            ->in('status', ['pending_approval', 'approved', 'queued', 'running'])
+            ->exists()) {
+            throw new DomainException('target_busy');
+        }
+        $db->table(self::TABLE)->eq('id', $targetId)->remove();
     }
 }
