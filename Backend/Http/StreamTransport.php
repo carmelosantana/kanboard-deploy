@@ -23,8 +23,21 @@ final class StreamTransport implements Transport
         ?callable $resolver = null,
         ?callable $opener = null,
     ) {
-        $this->resolver = ($resolver ?? self::resolve(...))(...);
+        $this->resolver = ($resolver ?? self::defaultResolver(
+            static fn (string $host): array => gethostbynamel($host) ?: [],
+            static fn (string $host): array => array_column(dns_get_record($host, DNS_AAAA) ?: [], 'ipv6'),
+        ))(...);
         $this->opener = ($opener ?? static fn (string $url, $context) => fopen($url, 'r', false, $context))(...);
+    }
+
+    /**
+     * @param callable(string): list<string> $a
+     * @param callable(string): list<string> $aaaa
+     * @return Closure(string): list<string>
+     */
+    public static function defaultResolver(callable $a, callable $aaaa): Closure
+    {
+        return static fn (string $host): array => array_merge($a($host), $aaaa($host));
     }
 
     public function get(string $url, array $query, #[\SensitiveParameter] string $key): mixed
@@ -49,7 +62,6 @@ final class StreamTransport implements Transport
             'follow_location' => 0,
             'max_redirects' => 0,
             'ignore_errors' => true,
-            'timeout' => $this->timeout,
             'protocol_version' => 1.1,
         ];
 
@@ -60,6 +72,7 @@ final class StreamTransport implements Transport
             return true;
         }, E_WARNING);
 
+        $deadline = microtime(true) + $this->timeout;
         try {
             [$url, $hostHeader, $tlsPeer] = $this->validatedUrl($url);
             $headers[] = 'Host: '.$hostHeader;
@@ -75,6 +88,12 @@ final class StreamTransport implements Transport
                 $url .= (str_contains($url, '?') ? '&' : '?').$query;
             }
 
+            $openBudget = $deadline - microtime(true);
+            if ($openBudget <= 0) {
+                throw new BackendException('timeout');
+            }
+            // Leave room for the wrapper to truncate its timeout to whole milliseconds.
+            $options['timeout'] = $openBudget + 0.001;
             $options['header'] = $headers;
             $contextOptions = ['http' => $options];
             if ($tlsPeer !== null) {
@@ -87,11 +106,10 @@ final class StreamTransport implements Transport
             }
             $context = stream_context_create($contextOptions);
             $wrapperTimedOut = false;
-            $started = hrtime(true);
             $stream = ($this->opener)($url, $context);
             if ($stream === false) {
                 // The wrapper can report timeouts while reading headers as a generic open failure.
-                $timedOut = $wrapperTimedOut || (hrtime(true) - $started) / 1e9 >= $this->timeout;
+                $timedOut = $wrapperTimedOut || microtime(true) >= $deadline;
                 throw new BackendException($timedOut ? 'timeout' : 'unreachable');
             }
 
@@ -105,13 +123,22 @@ final class StreamTransport implements Transport
                     // Read enough to redact any encoded key that crosses the detail cap.
                     $readLimit = self::ERROR_BODY_CAP + max(array_map('strlen', $errorKeys));
                 }
-                $body = stream_get_contents($stream, $readLimit);
-                if ($wrapperTimedOut || stream_get_meta_data($stream)['timed_out']) {
-                    throw new BackendException('timeout', $status);
-                }
-                if ($body === false) {
-                    throw new BackendException('unreachable', $status);
-                }
+                $body = '';
+                do {
+                    $remaining = (int) ceil(($deadline - microtime(true)) * 1_000_000);
+                    if ($remaining <= 0) {
+                        throw new BackendException('timeout', $status);
+                    }
+                    stream_set_timeout($stream, intdiv($remaining, 1_000_000), $remaining % 1_000_000);
+                    $chunk = fread($stream, min(8192, $readLimit - strlen($body)));
+                    if ($wrapperTimedOut || stream_get_meta_data($stream)['timed_out'] || microtime(true) >= $deadline) {
+                        throw new BackendException('timeout', $status);
+                    }
+                    if ($chunk === false) {
+                        throw new BackendException('unreachable', $status);
+                    }
+                    $body .= $chunk;
+                } while (strlen($body) < $readLimit && !feof($stream));
             } finally {
                 fclose($stream);
             }
@@ -144,7 +171,7 @@ final class StreamTransport implements Transport
             throw new BackendException('insecure_url');
         }
 
-        $host = $parts['host'];
+        $host = rtrim($parts['host'], '.');
         $literal = str_starts_with($host, '[') ? substr($host, 1, -1) : $host;
         $addresses = filter_var($literal, FILTER_VALIDATE_IP) ? [$literal] : ($this->resolver)($host);
         if (!$addresses) {
@@ -168,15 +195,6 @@ final class StreamTransport implements Transport
         return [$pinnedUrl, $host.$port, $scheme === 'https' ? $literal : null];
     }
 
-    /** @return list<string> */
-    private static function resolve(string $host): array
-    {
-        return array_merge(
-            gethostbynamel($host) ?: [],
-            array_column(dns_get_record($host, DNS_AAAA) ?: [], 'ipv6'),
-        );
-    }
-
     private static function classifyAddress(string $address): string
     {
         $bytes = inet_pton($address);
@@ -184,12 +202,15 @@ final class StreamTransport implements Transport
             return 'blocked';
         }
 
-        if (str_starts_with($bytes, str_repeat("\x00", 10)."\xff\xff")
-            || str_starts_with($bytes, "\x00\x64\xff\x9b".str_repeat("\x00", 8))) {
-            $bytes = substr($bytes, 12);
-        } elseif (str_starts_with($bytes, "\x00\x64\xff\x9b\x00\x01")) {
-            // The /48 NAT64 format splits IPv4 around the reserved octet at offset 8.
-            $bytes = substr($bytes, 6, 2).substr($bytes, 9, 2);
+        if (strlen($bytes) === 16) {
+            if ($bytes === str_repeat("\x00", 16)) {
+                return 'blocked';
+            }
+            if ($bytes === str_repeat("\x00", 15)."\x01") {
+                return 'private';
+            }
+
+            $bytes = self::embeddedIpv4($bytes) ?? $bytes;
         }
 
         $first = ord($bytes[0]);
@@ -198,9 +219,9 @@ final class StreamTransport implements Transport
             return match (true) {
                 $first === 0, $first >= 224,
                 $first === 169 && $second === 254,
-                $first === 100 && ($second & 0xc0) === 64,
                 substr($bytes, 0, 3) === "\xc0\x00\x00" => 'blocked',
                 $first === 127, $first === 10,
+                $first === 100 && ($second & 0xc0) === 64,
                 $first === 172 && ($second & 0xf0) === 16,
                 $first === 192 && $second === 168 => 'private',
                 default => 'public',
@@ -208,10 +229,27 @@ final class StreamTransport implements Transport
         }
 
         return match (true) {
-            $bytes === str_repeat("\x00", 16), $first === 0xff,
+            $first === 0xff,
             $first === 0xfe && $second >= 0x80 => 'blocked',
-            $bytes === str_repeat("\x00", 15)."\x01", ($first & 0xfe) === 0xfc => 'private',
+            ($first & 0xfe) === 0xfc => 'private',
             default => 'public',
+        };
+    }
+
+    private static function embeddedIpv4(string $bytes): ?string
+    {
+        return match (true) {
+            // IPv4-compatible, IPv4-mapped, IPv4-translated and well-known NAT64.
+            str_starts_with($bytes, str_repeat("\x00", 12)),
+            str_starts_with($bytes, str_repeat("\x00", 10)."\xff\xff"),
+            str_starts_with($bytes, str_repeat("\x00", 8)."\xff\xff\x00\x00"),
+            str_starts_with($bytes, "\x00\x64\xff\x9b".str_repeat("\x00", 8)) => substr($bytes, 12),
+            // Local-use NAT64 splits IPv4 around the reserved octet at offset 8.
+            str_starts_with($bytes, "\x00\x64\xff\x9b\x00\x01") => substr($bytes, 6, 2).substr($bytes, 9, 2),
+            // 6to4 carries the IPv4 address after the prefix. Teredo inverts its client address.
+            str_starts_with($bytes, "\x20\x02") => substr($bytes, 2, 4),
+            str_starts_with($bytes, "\x20\x01\x00\x00") => ~substr($bytes, 12),
+            default => null,
         };
     }
 

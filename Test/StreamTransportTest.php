@@ -135,6 +135,53 @@ final class StreamTransportTest extends Base
         $this->assertLessThan(3, (hrtime(true) - $started) / 1e9);
     }
 
+    public function testTricklingBodyTimesOutWithinFourSeconds(): void
+    {
+        $socket = StubServer::reservePort();
+        $address = stream_socket_get_name($socket, false);
+        fclose($socket);
+
+        // Keep this route local to the test so the shared stub remains unchanged.
+        $router = tempnam(sys_get_temp_dir(), 'deploy-trickle-');
+        file_put_contents($router, <<<'PHP'
+            <?php
+            if ($_SERVER['REQUEST_URI'] !== '/trickle') {
+                http_response_code(404);
+                return;
+            }
+            header('Content-Type: application/json');
+            header('Content-Length: 40');
+            for ($byte = 0; $byte < 40; ++$byte) {
+                echo ' ';
+                flush();
+                usleep(500_000);
+            }
+            PHP);
+        $server = proc_open(
+            [PHP_BINARY, '-d', 'output_buffering=0', '-S', $address, $router],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        try {
+            $this->assertTrue(is_resource($server), 'Could not launch the trickle stub');
+            stream_set_timeout($pipes[2], 2);
+            $this->assertStringContainsString('started', fgets($pipes[2]) ?: '', 'The trickle stub did not start');
+            $transport = new StreamTransport(true, 2);
+            $started = microtime(true);
+            $exception = $this->failure(fn () => $transport->get('http://'.$address.'/trickle', [], self::KEY));
+            $this->assertLessThan(4, microtime(true) - $started);
+            $this->assertSame('timeout', $exception->reason());
+            $this->assertSame(200, $exception->status());
+        } finally {
+            if (is_resource($server)) {
+                proc_terminate($server);
+                fclose($pipes[2]);
+                proc_close($server);
+            }
+            unlink($router);
+        }
+    }
+
     public function testOversizedSuccessIsRejected(): void
     {
         // Killed by removing the success body cap.
@@ -229,7 +276,8 @@ final class StreamTransportTest extends Base
             'no DNS answers' => ['dokploy.example', [], true],
             'invalid DNS answer' => ['dokploy.example', ['93.184.216.34', 'invalid'], true],
             'IPv4 this network' => ['blocked.test', ['0.1.2.3'], true],
-            'IPv4 shared address space' => ['blocked.test', ['100.127.0.1'], true],
+            'HTTPS shared address space without opt-in' => ['100.64.0.1', [], false],
+            'HTTP shared address space without opt-in' => ['100.64.0.1', [], false, 'http'],
             'IPv4 protocol assignments' => ['blocked.test', ['192.0.0.8'], true],
             'IPv4 multicast' => ['blocked.test', ['224.0.0.1'], true],
             'IPv4 reserved' => ['blocked.test', ['240.0.0.1'], true],
@@ -238,6 +286,10 @@ final class StreamTransportTest extends Base
             'IPv6 multicast' => ['blocked.test', ['ff02::1'], true],
             'IPv6 site local' => ['blocked.test', ['fec0::1'], true],
             'IPv6 mapped loopback' => ['blocked.test', ['::ffff:127.0.0.1'], false],
+            'IPv6 compatible loopback' => ['blocked.test', ['::127.0.0.1'], false],
+            'IPv6 translated loopback' => ['blocked.test', ['::ffff:0:7f00:1'], false],
+            'IPv6 6to4 loopback' => ['blocked.test', ['2002:7f00:1::'], false],
+            'IPv6 Teredo loopback' => ['blocked.test', ['2001:0:4136:e378:8000:63bf:80ff:fffe'], false],
             'IPv6 NAT64 metadata' => ['blocked.test', ['64:ff9b::a9fe:a9fe'], true],
             'IPv6 local-use NAT64 metadata' => ['blocked.test', ['64:ff9b:1:a9fe:a9:fe00::'], true],
         ];
@@ -288,12 +340,52 @@ final class StreamTransportTest extends Base
     {
         return [
             'private with opt-in' => ['lan.test', ['10.0.0.5'], true, '10.0.0.5', 'lan.test', ['lan.test']],
+            'shared address space with opt-in' => ['100.64.0.1', [], true, '100.64.0.1', '100.64.0.1', []],
+            'trailing DNS dot' => ['dokploy.example.', ['93.184.216.34'], false, '93.184.216.34', 'dokploy.example', ['dokploy.example'], 'dokploy.example'],
             'public with port' => ['dokploy.example:8443', ['93.184.216.34', '93.184.216.35'], false, '93.184.216.34:8443', 'dokploy.example', ['dokploy.example']],
             'public IPv6' => ['dokploy.example', ['2606:4700::1'], false, '[2606:4700::1]', 'dokploy.example', ['dokploy.example']],
             'literal IPv4' => ['93.184.216.34', [], false, '93.184.216.34', '93.184.216.34', []],
             'literal IPv6' => ['[::1]', [], true, '[::1]', '::1', []],
             'unbracketed IPv6' => ['::1', [], true, '[::1]', '::1', [], '[::1]'],
         ];
+    }
+
+    /** @dataProvider pinnedHttpAddresses */
+    public function testHttpPinsTheAddressAndPreservesTheHost(string $host, array $addresses, string $pinnedHost): void
+    {
+        $openedUrl = null;
+        $options = [];
+        $transport = new StreamTransport(
+            allowPrivate: true,
+            resolver: static fn (string $name): array => $addresses,
+            opener: static function (string $url, $context) use (&$openedUrl, &$options): false {
+                $openedUrl = $url;
+                $options = stream_context_get_options($context);
+                return false;
+            },
+        );
+        $exception = $this->failure(fn () => $transport->get('http://'.$host.':8080/x', [], self::KEY));
+        $this->assertSame('unreachable', $exception->reason());
+        $this->assertSame('http://'.$pinnedHost.':8080/x', $openedUrl);
+        $this->assertTrue(in_array('Host: '.$host.':8080', $options['http']['header'], true));
+    }
+
+    public static function pinnedHttpAddresses(): array
+    {
+        return [
+            'private hostname' => ['lan.test', ['10.0.0.5'], '10.0.0.5'],
+            'shared address space' => ['100.64.0.1', [], '100.64.0.1'],
+        ];
+    }
+
+    public function testDefaultResolverMergesBothAddressFamiliesWithIPv4First(): void
+    {
+        $aaaa = static fn (string $host): array => ['2606:4700::1'];
+        $ipv6Only = StreamTransport::defaultResolver(static fn (string $host): array => [], $aaaa);
+        $dualStack = StreamTransport::defaultResolver(static fn (string $host): array => ['93.184.216.34'], $aaaa);
+
+        $this->assertSame(['2606:4700::1'], $ipv6Only('dokploy.example'));
+        $this->assertSame(['93.184.216.34', '2606:4700::1'], $dualStack('dokploy.example'));
     }
 
     private function startStub(): StubServer
