@@ -1,0 +1,139 @@
+<?php
+
+namespace Kanboard\Plugin\Deploy\Model;
+
+use Closure;
+use LogicException;
+use PDO;
+use PDOException;
+use PDOStatement;
+use Pimple\Container;
+use RuntimeException;
+use Throwable;
+
+final class RequestModel
+{
+    private const TABLE = 'deploy_requests';
+
+    private const TRANSITIONS = [
+        'pending_approval' => ['approved', 'expired', 'withdrawn', 'refused'],
+        'approved' => ['queued', 'done', 'error'],
+        'queued' => ['running', 'done', 'error', 'cancelled'],
+        'running' => ['done', 'error', 'cancelled'],
+    ];
+
+    private const FIXED_FIELDS = [
+        'task_id', 'project_id', 'target_id', 'action', 'requested_by', 'via', 'title_token',
+        'env_keys', 'env_base_hash', 'expires_at', 'created_at',
+    ];
+
+    private const MUTABLE_FIELDS = [
+        'approved_by', 'approved_at', 'remote_deployment_id', 'started_at', 'finished_at',
+        'error_code', 'log_tail', 'refreshed_at', 'sealed_values',
+    ];
+
+    public function __construct(private readonly Container $container)
+    {
+    }
+
+    public function create(array $fields): int
+    {
+        if (! in_array($fields['status'] ?? null, ['pending_approval', 'approved'], true)) {
+            throw new LogicException('bad_transition');
+        }
+        $this->checkFields($fields, [...self::FIXED_FIELDS, ...self::MUTABLE_FIELDS, 'status']);
+        $fields['created_at'] = ($this->container['deployClock'])();
+
+        return $this->transaction(function (PDO $pdo) use ($fields): int {
+            $columns = implode(', ', array_keys($fields));
+            $placeholders = implode(', ', array_fill(0, count($fields), '?'));
+            $this->write($pdo, 'INSERT INTO '.self::TABLE." ($columns) VALUES ($placeholders)", $fields);
+            $id = (int) $this->container['db']->getLastId();
+            if ($id <= 0) {
+                throw new RuntimeException('request_write_failed');
+            }
+            $this->container['deployEvents']->append($id, $fields['requested_by'], 'requested');
+
+            return $id;
+        });
+    }
+
+    public function transition(int $id, string $to, ?int $actorId, array $set = [], array $eventData = []): void
+    {
+        $this->checkFields($set, self::MUTABLE_FIELDS);
+
+        $this->transaction(function (PDO $pdo) use ($id, $to, $actorId, $set, $eventData): void {
+            $row = $this->container['db']->table(self::TABLE)->columns('status', 'action')->eq('id', $id)->findOne();
+            $from = $row['status'] ?? '';
+            if (! in_array($to, self::TRANSITIONS[$from] ?? [], true)) {
+                throw new LogicException('bad_transition');
+            }
+
+            $values = ['status' => $to] + $set;
+            $assignments = implode(', ', array_map(static fn (string $column): string => "$column = ?", array_keys($values)));
+            $statement = $this->write(
+                $pdo,
+                'UPDATE '.self::TABLE." SET $assignments WHERE id = ? AND status = ?",
+                [...$values, $id, $from],
+            );
+            if ($statement->rowCount() === 0) {
+                throw new LogicException('stale_status');
+            }
+
+            $event = match ($to) {
+                'queued' => 'submitted',
+                'running' => 'matched',
+                'done' => $row['action'] === 'env' ? 'env_written' : 'finished',
+                'error' => ($set['error_code'] ?? null) === 'lost_run' ? 'lost_run' : 'finished',
+                'cancelled' => 'finished',
+                default => $to,
+            };
+            $this->container['deployEvents']->append($id, $actorId, $event, $eventData);
+        });
+    }
+
+    private function checkFields(array $fields, array $allowed): void
+    {
+        if (array_diff(array_keys($fields), $allowed)) {
+            throw new LogicException('fixed_field');
+        }
+    }
+
+    private function transaction(Closure $operation): mixed
+    {
+        $pdo = $this->container['db']->getConnection();
+        $pdo->beginTransaction();
+        try {
+            $result = $operation($pdo);
+            $pdo->commit();
+
+            return $result;
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    private function write(PDO $pdo, string $sql, array $values): PDOStatement
+    {
+        // Bind binary data without passing sealed values through PicoDb's query logger.
+        try {
+            $statement = $pdo->prepare($sql);
+            $position = 1;
+            foreach ($values as $column => $value) {
+                $type = match (true) {
+                    $value === null => PDO::PARAM_NULL,
+                    $column === 'sealed_values' => PDO::PARAM_LOB,
+                    is_int($value) => PDO::PARAM_INT,
+                    default => PDO::PARAM_STR,
+                };
+                $statement->bindValue($position++, $value, $type);
+            }
+            $statement->execute();
+
+            return $statement;
+        } catch (PDOException) {
+            throw new RuntimeException('request_write_failed');
+        }
+    }
+}

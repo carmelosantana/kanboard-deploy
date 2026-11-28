@@ -3,7 +3,9 @@
 namespace Kanboard\Plugin\Deploy\Test;
 
 use KanboardTests\units\Base;
+use PDO;
 use PDOException;
+use const Kanboard\Plugin\Deploy\Schema\VERSION;
 
 final class SchemaTest extends Base
 {
@@ -112,5 +114,137 @@ final class SchemaTest extends Base
         $this->assertTrue($db->table('deploy_connections')->eq('id', $this->connection)->remove());
         $this->assertSame(0, $db->table('deploy_connection_projects')->eq('connection_id', $this->connection)->count());
         $this->assertSame(0, $db->table('deploy_targets')->eq('connection_id', $this->connection)->count());
+    }
+
+    public function testRequestAndEventColumns(): void
+    {
+        $this->assertSame(2, VERSION);
+        $requests = $this->columns('deploy_requests');
+        $this->assertEqualsCanonicalizing([
+            'id', 'task_id', 'project_id', 'target_id', 'action', 'requested_by', 'via', 'status',
+            'title_token', 'remote_deployment_id', 'env_keys', 'env_base_hash', 'sealed_values',
+            'approved_by', 'approved_at', 'expires_at', 'created_at', 'started_at', 'finished_at',
+            'error_code', 'log_tail', 'refreshed_at',
+        ], array_keys($requests));
+        $this->assertSame(match (DB_DRIVER) {
+            'mysql' => 'MEDIUMBLOB',
+            'postgres' => 'BYTEA',
+            default => 'BLOB',
+        }, $requests['sealed_values']);
+        $this->assertSame(DB_DRIVER === 'mysql' ? 'MEDIUMTEXT' : 'TEXT', $requests['log_tail']);
+
+        $events = $this->columns('deploy_events');
+        $this->assertEqualsCanonicalizing(['id', 'request_id', 'at', 'actor_id', 'event', 'data'], array_keys($events));
+        $this->assertSame('TEXT', $events['data']);
+    }
+
+    public function testRequestIndexes(): void
+    {
+        $pdo = $this->container['db']->getConnection();
+        $indexes = match (DB_DRIVER) {
+            'mysql' => $pdo->query("SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index)
+                FROM information_schema.statistics WHERE table_schema = DATABASE()
+                AND table_name = 'deploy_requests' GROUP BY index_name")->fetchAll(PDO::FETCH_COLUMN),
+            'postgres' => $pdo->query("SELECT string_agg(a.attname, ',' ORDER BY k.ordinality)
+                FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ordinality)
+                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                WHERE i.indrelid = 'deploy_requests'::regclass GROUP BY i.indexrelid")->fetchAll(PDO::FETCH_COLUMN),
+            default => $pdo->query("SELECT group_concat(name) FROM (
+                SELECT i.name AS idx, c.name FROM pragma_index_list('deploy_requests') i
+                JOIN pragma_index_info(i.name) c ORDER BY i.name, c.seqno
+            ) GROUP BY idx")->fetchAll(PDO::FETCH_COLUMN),
+        };
+        foreach (['target_id,status', 'task_id', 'status,expires_at'] as $index) {
+            $this->assertContains($index, $indexes);
+        }
+    }
+
+    public function testTargetForeignKeyRestrictsDeletion(): void
+    {
+        $this->insertRequestWithEvent();
+        $pdo = $this->container['db']->getConnection();
+        $deleteRule = match (DB_DRIVER) {
+            'mysql' => $pdo->query("SELECT delete_rule FROM information_schema.referential_constraints
+                WHERE constraint_schema = DATABASE() AND table_name = 'deploy_requests'
+                AND referenced_table_name = 'deploy_targets'")->fetchColumn(),
+            'postgres' => $pdo->query("SELECT CASE confdeltype WHEN 'r' THEN 'RESTRICT' END FROM pg_constraint
+                WHERE conrelid = 'deploy_requests'::regclass AND confrelid = 'deploy_targets'::regclass")->fetchColumn(),
+            default => $pdo->query("SELECT on_delete FROM pragma_foreign_key_list('deploy_requests')
+                WHERE \"table\" = 'deploy_targets'")->fetchColumn(),
+        };
+        $this->assertSame('RESTRICT', $deleteRule);
+        $this->expectException(PDOException::class);
+        $this->expectExceptionCode(DB_DRIVER === 'postgres' ? '23503' : '23000');
+        $pdo->exec('DELETE FROM deploy_targets WHERE id = '.$this->target);
+    }
+
+    public function testTaskDeletionCascadesToRequestsAndEvents(): void
+    {
+        $db = $this->container['db'];
+        [$task, $request] = $this->insertRequestWithEvent();
+        $this->assertTrue($db->table('tasks')->eq('id', $task)->remove());
+        $this->assertSame(0, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
+    }
+
+    public function testProjectDeletionCascadesToRequestsAndEvents(): void
+    {
+        $db = $this->container['db'];
+        // Keep the task and target out of the deleted project to isolate this foreign key.
+        [$task, $request] = $this->insertRequestWithEvent($this->otherProject);
+        $this->assertTrue($db->table('projects')->eq('id', $this->otherProject)->remove());
+        $this->assertSame(1, $db->table('tasks')->eq('id', $task)->count());
+        $this->assertSame(0, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
+    }
+
+    public function testDeletingProjectWithItsOwnRequestAlsoDeletesTheTarget(): void
+    {
+        $db = $this->container['db'];
+        [$task, $request] = $this->insertRequestWithEvent();
+        $this->assertTrue($db->table('projects')->eq('id', $this->project)->remove());
+        $this->assertSame(0, $db->table('tasks')->eq('id', $task)->count());
+        $this->assertSame(0, $db->table('deploy_targets')->eq('id', $this->target)->count());
+        $this->assertSame(0, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
+    }
+
+    private function columns(string $table): array
+    {
+        $pdo = $this->container['db']->getConnection();
+        $sql = match (DB_DRIVER) {
+            'mysql' => "SELECT column_name, UPPER(data_type) FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = '$table'",
+            'postgres' => "SELECT column_name, UPPER(data_type) FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = '$table'",
+            default => "SELECT name, UPPER(type) FROM pragma_table_info('$table')",
+        };
+
+        return $pdo->query($sql)->fetchAll(PDO::FETCH_KEY_PAIR);
+    }
+
+    private function insertRequestWithEvent(?int $requestProject = null): array
+    {
+        $db = $this->container['db'];
+        $task = (int) $this->container['taskCreationModel']->create(['title' => 'Deploy', 'project_id' => $this->project]);
+        $request = (int) $db->table('deploy_requests')->persist([
+            'task_id' => $task,
+            'project_id' => $requestProject ?? $this->project,
+            'target_id' => $this->target,
+            'action' => 'deploy',
+            'requested_by' => $this->users['member'],
+            'via' => 'api',
+            'status' => 'approved',
+            'created_at' => 1764000000,
+        ]);
+        $this->assertTrue($db->table('deploy_events')->insert([
+            'request_id' => $request,
+            'at' => 1764000000,
+            'actor_id' => null,
+            'event' => 'requested',
+            'data' => '{}',
+        ]));
+
+        return [$task, $request];
     }
 }

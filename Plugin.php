@@ -6,7 +6,9 @@ use Kanboard\Core\Plugin\Base;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Console\CheckCommand;
 use Kanboard\Plugin\Deploy\Model\ConnectionModel;
+use Kanboard\Plugin\Deploy\Model\EventLog;
 use Kanboard\Plugin\Deploy\Model\KeySource;
+use Kanboard\Plugin\Deploy\Model\RequestModel;
 use Kanboard\Plugin\Deploy\Model\TargetModel;
 
 class Plugin extends Base
@@ -27,6 +29,12 @@ class Plugin extends Base
         }
         if (! isset($this->container['deployTargets'])) {
             $this->container['deployTargets'] = static fn ($container): TargetModel => new TargetModel($container);
+        }
+        if (! isset($this->container['deployRequests'])) {
+            $this->container['deployRequests'] = static fn ($container): RequestModel => new RequestModel($container);
+        }
+        if (! isset($this->container['deployEvents'])) {
+            $this->container['deployEvents'] = static fn ($container): EventLog => new EventLog($container);
         }
         if (isset($this->container['cli'])) {
             $this->container['cli']->add(new CheckCommand($this->container));

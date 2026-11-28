@@ -6,6 +6,7 @@ use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Plugin;
 use ReflectionObject;
 use function Kanboard\Plugin\Deploy\Schema\version_1;
+use function Kanboard\Plugin\Deploy\Schema\version_2;
 
 trait DeployHarness
 {
@@ -19,6 +20,7 @@ trait DeployHarness
         require_once __DIR__.'/../Schema/'.ucfirst(DB_DRIVER).'.php';
         $container = $this->container;
         version_1($container['db']->getConnection());
+        version_2($container['db']->getConnection());
 
         $container['deployClock'] = $container->protect(static fn (): int => 1764000000);
         $container['deployKeySource'] = new class {
