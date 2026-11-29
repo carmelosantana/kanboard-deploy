@@ -96,17 +96,7 @@ final class ApprovalService
             $recordStepUp = fn () => $locking->resetFailedLogin($username);
 
             $this->transition($requestId, 'approved', $approverId, ['approved_by' => $approverId, 'approved_at' => $now]);
-            $username = str_replace(["\r", "\n"], ' ', $username);
-            $approvalNote = function () use ($taskId, $approverId, $requestId, $username): void {
-                $saved = $this->container['commentModel']->create([
-                    'task_id' => $taskId,
-                    'user_id' => $approverId,
-                    'comment' => "Deploy: request $requestId approved by $username",
-                ]);
-                if ($saved === false) {
-                    $this->container['logger']->warning('task_note_write_failed');
-                }
-            };
+            $approvalNote = fn () => $this->notes->approved($taskId, $approverId, $requestId, $username);
 
             try {
                 return $requestService->execute($requestId, $approverId, $executionNotes);

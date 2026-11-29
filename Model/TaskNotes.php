@@ -2,6 +2,7 @@
 
 namespace Kanboard\Plugin\Deploy\Model;
 
+use PicoDb\SQLException;
 use Pimple\Container;
 use RuntimeException;
 
@@ -28,6 +29,11 @@ class TaskNotes
         $this->write($taskId, $actorId, "Deploy: request $id needs approval from a project manager: $url");
     }
 
+    public function approved(int $taskId, int $actorId, int $id, string $username): void
+    {
+        $this->write($taskId, $actorId, "Deploy: request $id approved by $username");
+    }
+
     public function ended(int $taskId, int $actorId, int $id, string $status, ?string $runId): void
     {
         $suffix = $runId === null ? '' : ", Dokploy run $runId";
@@ -41,11 +47,18 @@ class TaskNotes
             return;
         }
 
-        $saved = $this->container['commentModel']->create([
-            'task_id' => $taskId,
-            'user_id' => $actorId,
-            'comment' => str_replace(["\r", "\n"], ' ', $message),
-        ]);
+        try {
+            $saved = $this->container['commentModel']->create([
+                'task_id' => $taskId,
+                'user_id' => $actorId,
+                'comment' => str_replace(["\r", "\n"], ' ', $message),
+            ]);
+        } catch (SQLException $e) {
+            if (! $tasks->exists($taskId)) {
+                return;
+            }
+            throw $e;
+        }
         if ($saved === false && $tasks->exists($taskId)) {
             throw new RuntimeException('task_note_write_failed');
         }

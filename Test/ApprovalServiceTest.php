@@ -5,6 +5,8 @@ namespace Kanboard\Plugin\Deploy\Test;
 use Base32\Base32;
 use DomainException;
 use Kanboard\Model\CommentModel;
+use Kanboard\Model\UserLockingModel;
+use Psr\Log\LoggerInterface;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\SealKeyFile;
 use Kanboard\Plugin\Deploy\Model\Sealer;
@@ -88,6 +90,27 @@ final class ApprovalServiceTest extends Base
 
         $this->assertProblem(-32003, 'wrong_state', fn () => $this->approve($id, 'admin'));
         $this->assertSame(['/api/application.deploy'], $this->calls());
+        $this->assertSame(['requested', 'gated', 'approved', 'submitted'], $this->eventNames($id));
+    }
+
+    public function testApprovalSkipsItsCommentWhenTaskDisappearsAfterCommit(): void
+    {
+        $id = $this->pendingDeploy();
+        $c = $this->container;
+        $locking = $this->getMockBuilder(UserLockingModel::class)->disableOriginalConstructor()
+            ->onlyMethods(['isLocked', 'resetFailedLogin'])->getMock();
+        $locking->method('isLocked')->willReturn(false);
+        $locking->expects($this->once())->method('resetFailedLogin')->willReturnCallback(function () use ($c): void {
+            $this->assertTrue($c['taskModel']->remove($this->task));
+        });
+        unset($c['userLockingModel']);
+        $c['userLockingModel'] = $locking;
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->never())->method('warning')->with('task_note_write_failed');
+        unset($c['logger']);
+        $c['logger'] = $logger;
+
+        $this->assertSame(['request_id' => $id, 'status' => 'queued'], $this->approve($id));
         $this->assertSame(['requested', 'gated', 'approved', 'submitted'], $this->eventNames($id));
     }
 
