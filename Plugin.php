@@ -92,13 +92,13 @@ class Plugin extends Base
                 'unshare' => 'deploy/settings/connections/:connection_id/unshare',
                 'remove' => 'deploy/settings/connections/:connection_id/remove',
             ],
-            'TargetController' => [
+            'DeployTargetController' => [
                 'index' => 'deploy/project/:project_id/targets',
                 'add' => 'deploy/project/:project_id/targets/add',
                 'remove' => 'deploy/project/:project_id/targets/:target_id/remove',
                 'protect' => 'deploy/project/:project_id/targets/:target_id/protect',
             ],
-            'TaskDeployController' => [
+            'DeployTaskController' => [
                 'run' => 'deploy/task/:task_id/run',
                 'env' => 'deploy/task/:task_id/env/:target_id',
                 'cancel' => 'deploy/requests/:request_id/cancel',
@@ -118,12 +118,12 @@ class Plugin extends Base
                 $role = $controller === 'SettingsController' ? Role::APP_ADMIN : Role::APP_USER;
                 $this->applicationAccessMap->add($controller, array_keys($actions), $role);
             }
-            $this->applicationAccessMap->add('ApprovalController', ['show', 'approve'], Role::APP_USER);
+            $this->applicationAccessMap->add('DeployApprovalController', ['show', 'approve'], Role::APP_USER);
         }
         if (isset($this->container['projectAccessMap'])) {
-            $this->projectAccessMap->add('TargetController', array_keys($routes['TargetController']), Role::PROJECT_MANAGER);
-            $this->projectAccessMap->add('TaskDeployController', ['run', 'env', 'cancel', 'withdraw'], Role::PROJECT_MEMBER);
-            $this->projectAccessMap->add('TaskDeployController', 'log', Role::PROJECT_VIEWER);
+            $this->projectAccessMap->add('DeployTargetController', array_keys($routes['DeployTargetController']), Role::PROJECT_MANAGER);
+            $this->projectAccessMap->add('DeployTaskController', ['run', 'env', 'cancel', 'withdraw'], Role::PROJECT_MEMBER);
+            $this->projectAccessMap->add('DeployTaskController', 'log', Role::PROJECT_VIEWER);
         }
 
         $this->hook->on('template:config:sidebar', ['template' => 'Deploy:config/sidebar']);
@@ -139,13 +139,13 @@ class Plugin extends Base
             ],
         ]);
 
-        if ($this->isDeployPage()) {
+        if ($this->isDeployPage([...array_keys($routes), 'DeployApprovalController'])) {
             $this->hook->on('template:layout:css', ['template' => 'plugins/Deploy/Assets/css/deploy.css']);
             $this->hook->on('template:layout:js', ['template' => 'plugins/Deploy/Assets/js/deploy.js']);
         }
     }
 
-    private function isDeployPage(): bool
+    private function isDeployPage(array $deployControllers): bool
     {
         if (! isset($this->container['request'], $this->container['route'], $this->container['router'])) {
             return false;
@@ -163,7 +163,8 @@ class Plugin extends Base
             ];
         }
 
-        return in_array($route['plugin'], ['Deploy', 'deploy'], true)
+        return (ucfirst($route['plugin']) === 'Deploy'
+                && in_array(ucfirst($route['controller']), $deployControllers, true))
             || ($route['plugin'] === ''
                 && in_array($route['controller'], ['TaskViewController', 'taskViewController'], true)
                 && in_array($route['action'], ['', 'show'], true));

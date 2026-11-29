@@ -36,17 +36,17 @@ final class PluginRoutesTest extends DeployPageTestCase
             yield ['deploy/settings/connections/3/'.$action, 'SettingsController', $action, Role::APP_ADMIN];
         }
         foreach (['index' => '', 'add' => '/add', 'remove' => '/2/remove', 'protect' => '/2/protect'] as $action => $suffix) {
-            yield ['deploy/project/1/targets'.$suffix, 'TargetController', $action, Role::APP_USER, Role::PROJECT_MANAGER];
+            yield ['deploy/project/1/targets'.$suffix, 'DeployTargetController', $action, Role::APP_USER, Role::PROJECT_MANAGER];
         }
-        yield ['deploy/task/1/run', 'TaskDeployController', 'run', Role::APP_USER, Role::PROJECT_MEMBER];
-        yield ['deploy/task/1/env/2', 'TaskDeployController', 'env', Role::APP_USER, Role::PROJECT_MEMBER];
+        yield ['deploy/task/1/run', 'DeployTaskController', 'run', Role::APP_USER, Role::PROJECT_MEMBER];
+        yield ['deploy/task/1/env/2', 'DeployTaskController', 'env', Role::APP_USER, Role::PROJECT_MEMBER];
         foreach (['cancel', 'withdraw', 'log'] as $action) {
-            yield ['deploy/requests/1/'.$action, 'TaskDeployController', $action, Role::APP_USER,
+            yield ['deploy/requests/1/'.$action, 'DeployTaskController', $action, Role::APP_USER,
                 $action === 'log' ? Role::PROJECT_VIEWER : Role::PROJECT_MEMBER];
         }
         foreach (['show', 'approve'] as $action) {
-            yield ['?controller=ApprovalController&action='.$action.'&plugin=Deploy&request_id=1',
-                'ApprovalController', $action, Role::APP_USER];
+            yield ['?controller=DeployApprovalController&action='.$action.'&plugin=Deploy&request_id=1',
+                'DeployApprovalController', $action, Role::APP_USER];
         }
     }
 
@@ -84,10 +84,11 @@ final class PluginRoutesTest extends DeployPageTestCase
     public static function assetPages(): iterable
     {
         yield ['/deploy/project/1/targets/2/protect', true];
-        yield ['/?controller=ApprovalController&action=show&plugin=Deploy&request_id=1', true];
+        yield ['/?controller=DeployApprovalController&action=show&plugin=Deploy&request_id=1', true];
         yield ['/?controller=TaskViewController&action=show&task_id=1', true];
         yield ['/?controller=TaskViewController&action=readonly&task_id=1', false];
         yield ['/?controller=TaskViewController&action=show&plugin=Elsewhere', false];
+        yield ['/?controller=DashboardController&action=show&plugin=Deploy', false];
         yield ['/deploy/unknown', false];
         yield ['/?controller=DashboardController&action=show', false];
     }
