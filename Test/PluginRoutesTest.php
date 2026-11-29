@@ -1,0 +1,139 @@
+<?php
+
+namespace Kanboard\Plugin\Deploy\Test;
+
+use Kanboard\Core\Security\Role;
+use Kanboard\Plugin\Deploy\Controller\BaseDeployController;
+use Kanboard\Plugin\Deploy\Model\DeployProcedureModel;
+use ReflectionClass;
+
+final class PluginRoutesTest extends DeployPageTestCase
+{
+    /** @dataProvider routes */
+    public function testRoutesAndAccessMaps(string $path, string $controller, string $action, string $appRole, ?string $projectRole = null): void
+    {
+        $this->bootPage('/'.$path);
+        $router = $this->container['router'];
+        $router->dispatch();
+        $this->assertSame(['Deploy', $controller, $action], [$router->getPlugin(), $router->getController(), $router->getAction()]);
+
+        $app = $this->container['applicationAccessMap'];
+        // Use a different default so a missing explicit rule cannot pass this assertion.
+        $app->setDefaultRole(Role::APP_PUBLIC);
+        $this->assertSame($app->getRoleHierarchy($appRole), $app->getRoles($controller, $action));
+        if ($projectRole !== null) {
+            $project = $this->container['projectAccessMap'];
+            $project->setDefaultRole($projectRole === Role::PROJECT_MANAGER ? Role::PROJECT_VIEWER : Role::PROJECT_MANAGER);
+            $this->assertSame($project->getRoleHierarchy($projectRole), $project->getRoles($controller, $action));
+        }
+    }
+
+    public static function routes(): iterable
+    {
+        yield ['deploy/settings', 'SettingsController', 'index', Role::APP_ADMIN];
+        yield ['deploy/settings/connections/save', 'SettingsController', 'save', Role::APP_ADMIN];
+        foreach (['check', 'share', 'unshare', 'remove'] as $action) {
+            yield ['deploy/settings/connections/3/'.$action, 'SettingsController', $action, Role::APP_ADMIN];
+        }
+        foreach (['index' => '', 'add' => '/add', 'remove' => '/2/remove', 'protect' => '/2/protect'] as $action => $suffix) {
+            yield ['deploy/project/1/targets'.$suffix, 'TargetController', $action, Role::APP_USER, Role::PROJECT_MANAGER];
+        }
+        yield ['deploy/task/1/run', 'TaskDeployController', 'run', Role::APP_USER, Role::PROJECT_MEMBER];
+        yield ['deploy/task/1/env/2', 'TaskDeployController', 'env', Role::APP_USER, Role::PROJECT_MEMBER];
+        foreach (['cancel', 'withdraw', 'log'] as $action) {
+            yield ['deploy/requests/1/'.$action, 'TaskDeployController', $action, Role::APP_USER,
+                $action === 'log' ? Role::PROJECT_VIEWER : Role::PROJECT_MEMBER];
+        }
+        foreach (['show', 'approve'] as $action) {
+            yield ['?controller=ApprovalController&action='.$action.'&plugin=Deploy&request_id=1',
+                'ApprovalController', $action, Role::APP_USER];
+        }
+    }
+
+    public function testMemberCannotOpenSettings(): void
+    {
+        $this->bootPage('/deploy/settings');
+        [$status] = $this->dispatch('/deploy/settings', 'member');
+        $this->assertSame(403, $status);
+    }
+
+    public function testViewerCannotPostTaskRun(): void
+    {
+        $this->bootPage();
+        $task = $this->container['taskCreationModel']->create(['title' => 'Deploy', 'project_id' => $this->projectId()]);
+        [$status] = $this->dispatch('/deploy/task/'.$task.'/run', 'viewer', []);
+        $this->assertSame(403, $status);
+    }
+
+    /** @dataProvider assetPages */
+    public function testAssetsFollowTheRequest(string $uri, bool $expected): void
+    {
+        $this->bootPage($uri);
+        $this->container['router']->dispatch();
+        foreach (['css', 'js'] as $type) {
+            $asset = 'plugins/Deploy/Assets/'.$type.'/deploy.'.$type;
+            $tags = $this->container['helper']->hook->asset($type, 'template:layout:'.$type);
+            if ($expected) {
+                $this->assertStringContainsString($asset, $tags);
+            } else {
+                $this->assertStringNotContainsString($asset, $tags);
+            }
+        }
+    }
+
+    public static function assetPages(): iterable
+    {
+        yield ['/deploy/project/1/targets/2/protect', true];
+        yield ['/?controller=ApprovalController&action=show&plugin=Deploy&request_id=1', true];
+        yield ['/?controller=TaskViewController&action=show&task_id=1', true];
+        yield ['/?controller=TaskViewController&action=readonly&task_id=1', false];
+        yield ['/?controller=TaskViewController&action=show&plugin=Elsewhere', false];
+        yield ['/deploy/unknown', false];
+        yield ['/?controller=DashboardController&action=show', false];
+    }
+
+    /** @dataProvider reasons */
+    public function testFrozenReasonMessages(int $code, ?string $reason, string $message): void
+    {
+        $controller = new class ($this->container) extends BaseDeployController {};
+        $this->assertSame($message, $controller->reasonMessage($code, $reason));
+    }
+
+    public static function reasons(): iterable
+    {
+        $messages = [
+            'role' => "Your project role can't do this.",
+            'project' => "You don't have access to this project.",
+            'target' => "That target isn't available in this project.",
+            'self_approval' => "You can't approve your own request.",
+            'agent' => "Agent accounts can't approve deploys.",
+            'own_request_only' => 'Only the requester can withdraw this request.',
+            'step_up' => 'Password or 2FA code not accepted.',
+            'jsonrpc_app' => 'This action needs a signed-in user.',
+            'in_flight' => 'A deploy is already running on this target.',
+            'stale_env' => 'The environment changed in Dokploy since this request. Make a new request.',
+            'expired' => 'This request has expired.',
+            'wrong_state' => "This request can't do that in its current state.",
+            'mapping_changed' => 'The target changed since this request, so it was refused.',
+            'key_unavailable' => "The Dokploy key isn't available from Vault.",
+            'version_too_old' => 'Dokploy is older than 0.30.0.',
+            'seal_error' => "The sealed values couldn't be opened, so the request failed.",
+        ];
+        foreach (['unauthorized', 'rate_limited', 'redirect_refused', 'http_error', 'timeout', 'unreachable',
+            'bad_response', 'insecure_url', 'version_unknown'] as $reason) {
+            $messages[$reason] = "Dokploy didn't respond as expected (".$reason.').';
+        }
+
+        $reasons = (new ReflectionClass(DeployProcedureModel::class))->getConstant('REASONS');
+        foreach ($reasons as $code => $names) {
+            foreach ($names as $reason) {
+                yield $reason => [$code, $reason, $messages[$reason]];
+            }
+        }
+        yield [-32002, 'version_unknown', $messages['version_unknown']];
+        yield [-32003, 'target_busy', 'This target has requests in progress. Wait for them to finish, or cancel them.'];
+        yield [-32602, 'invalid_params', 'Check the form and try again.'];
+        yield [-32602, null, 'Check the form and try again.'];
+        yield [-32002, 'unknown_reason', 'Something went wrong.'];
+    }
+}

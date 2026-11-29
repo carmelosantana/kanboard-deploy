@@ -1,0 +1,4 @@
+.deploy-setup-notice {
+    border-inline-start: 0.25rem solid var(--destructive, #a94442);
+    padding-inline-start: var(--space-3, 0.75rem);
+}

@@ -51,6 +51,19 @@ final class EnvDiffTest extends TestCase
         $this->assertTrue(EnvDiff::hash($current) === hash('sha256', $current), 'Unexpected base hash');
     }
 
+    public function testMaskedKeysUsesStoredOperationsWithoutExposingHashesOrValues(): void
+    {
+        $current = "export OLD=fixture-old\nDROP=fixture-removed\n";
+        $set = ['NEW' => 'fixture-new', 'OLD' => 'fixture-replaced'];
+        $unset = ['DROP', 'ABSENT'];
+        $keys = EnvDiff::keys($set, $unset);
+        $diff = EnvDiff::maskedKeys($current, $keys);
+
+        $this->assertSame(['+ NEW=••••', '~ OLD=••••', '- DROP'], $diff);
+        $this->assertSame(EnvDiff::masked($current, $set, $unset), $diff);
+        $this->assertStringNotContainsString($keys['NEW']['sha256'], implode("\n", $diff));
+    }
+
     public function testSetPreservesExportAndIndentation(): void
     {
         foreach (['export ', '  ', "\t export "] as $prefix) {

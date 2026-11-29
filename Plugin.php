@@ -3,6 +3,8 @@
 namespace Kanboard\Plugin\Deploy;
 
 use Kanboard\Core\Plugin\Base;
+use Kanboard\Core\Http\Router;
+use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Api\DeployProcedure;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Backend\Http\StreamTransport;
@@ -14,6 +16,7 @@ use Kanboard\Plugin\Deploy\Model\KeySource;
 use Kanboard\Plugin\Deploy\Model\RequestModel;
 use Kanboard\Plugin\Deploy\Model\SealKeyFile;
 use Kanboard\Plugin\Deploy\Model\Sealer;
+use Kanboard\Plugin\Deploy\Model\SetupChecks;
 use Kanboard\Plugin\Deploy\Model\TargetModel;
 use Kanboard\Plugin\Deploy\Service\ApprovalService;
 use Kanboard\Plugin\Deploy\Service\Follower;
@@ -75,6 +78,95 @@ class Plugin extends Base
         if (isset($this->container['cli'])) {
             $this->container['cli']->add(new CheckCommand($this->container));
         }
+        $this->registerPages();
+    }
+
+    private function registerPages(): void
+    {
+        $routes = [
+            'SettingsController' => [
+                'index' => 'deploy/settings',
+                'save' => 'deploy/settings/connections/save',
+                'check' => 'deploy/settings/connections/:connection_id/check',
+                'share' => 'deploy/settings/connections/:connection_id/share',
+                'unshare' => 'deploy/settings/connections/:connection_id/unshare',
+                'remove' => 'deploy/settings/connections/:connection_id/remove',
+            ],
+            'TargetController' => [
+                'index' => 'deploy/project/:project_id/targets',
+                'add' => 'deploy/project/:project_id/targets/add',
+                'remove' => 'deploy/project/:project_id/targets/:target_id/remove',
+                'protect' => 'deploy/project/:project_id/targets/:target_id/protect',
+            ],
+            'TaskDeployController' => [
+                'run' => 'deploy/task/:task_id/run',
+                'env' => 'deploy/task/:task_id/env/:target_id',
+                'cancel' => 'deploy/requests/:request_id/cancel',
+                'withdraw' => 'deploy/requests/:request_id/withdraw',
+                'log' => 'deploy/requests/:request_id/log',
+            ],
+        ];
+        if (isset($this->container['route'])) {
+            foreach ($routes as $controller => $actions) {
+                foreach ($actions as $action => $path) {
+                    $this->route->addRoute($path, $controller, $action, 'Deploy');
+                }
+            }
+        }
+        if (isset($this->container['applicationAccessMap'])) {
+            foreach ($routes as $controller => $actions) {
+                $role = $controller === 'SettingsController' ? Role::APP_ADMIN : Role::APP_USER;
+                $this->applicationAccessMap->add($controller, array_keys($actions), $role);
+            }
+            $this->applicationAccessMap->add('ApprovalController', ['show', 'approve'], Role::APP_USER);
+        }
+        if (isset($this->container['projectAccessMap'])) {
+            $this->projectAccessMap->add('TargetController', array_keys($routes['TargetController']), Role::PROJECT_MANAGER);
+            $this->projectAccessMap->add('TaskDeployController', ['run', 'env', 'cancel', 'withdraw'], Role::PROJECT_MEMBER);
+            $this->projectAccessMap->add('TaskDeployController', 'log', Role::PROJECT_VIEWER);
+        }
+
+        $this->hook->on('template:config:sidebar', ['template' => 'Deploy:config/sidebar']);
+        $this->hook->on('template:project:sidebar', ['template' => 'Deploy:project/sidebar']);
+        // The task section is supplied by the task view.
+        if (is_file(__DIR__.'/Template/task/section.php')) {
+            $this->hook->on('template:task:show:before-subtasks', ['template' => 'Deploy:task/section']);
+        }
+        $this->hook->on('template:layout:top', [
+            'template' => 'Deploy:layout/setup_notice',
+            'callable' => fn (): array => [
+                'deployChecks' => $this->userSession->isAdmin() ? (new SetupChecks($this->container))->all() : [],
+            ],
+        ]);
+
+        if ($this->isDeployPage()) {
+            $this->hook->on('template:layout:css', ['template' => 'plugins/Deploy/Assets/css/deploy.css']);
+            $this->hook->on('template:layout:js', ['template' => 'plugins/Deploy/Assets/js/deploy.js']);
+        }
+    }
+
+    private function isDeployPage(): bool
+    {
+        if (! isset($this->container['request'], $this->container['route'], $this->container['router'])) {
+            return false;
+        }
+
+        // Plugin initialization runs before Kanboard dispatches the request.
+        $controller = $this->request->getStringParam('controller');
+        if ($controller === '') {
+            $route = $this->route->findRoute($this->router->getPath());
+        } else {
+            $route = [
+                'controller' => $controller,
+                'action' => $this->request->getStringParam('action', Router::DEFAULT_METHOD),
+                'plugin' => $this->request->getStringParam('plugin'),
+            ];
+        }
+
+        return in_array($route['plugin'], ['Deploy', 'deploy'], true)
+            || ($route['plugin'] === ''
+                && in_array($route['controller'], ['TaskViewController', 'taskViewController'], true)
+                && in_array($route['action'], ['', 'show'], true));
     }
 
     public function getPluginName(): string

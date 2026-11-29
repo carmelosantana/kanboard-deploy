@@ -76,15 +76,21 @@ final class EnvDiff
         #[\SensitiveParameter] array $set,
         array $unset,
     ): array {
-        self::validate($set, $unset);
+        return self::maskedKeys($current, self::keys($set, $unset));
+    }
+
+    /** @return list<string> */
+    public static function maskedKeys(
+        #[\SensitiveParameter] string $current,
+        #[\SensitiveParameter] array $envKeys,
+    ): array {
         [, $values] = self::scan($current);
         $diff = [];
-        foreach (array_keys($set) as $key) {
-            $diff[] = (isset($values[$key]) ? '~ ' : '+ ').$key.'=••••';
-        }
-        foreach (array_unique($unset) as $key) {
-            // Unsetting an absent key has no effect, so omit it from the diff.
-            if (isset($values[$key])) {
+        foreach ($envKeys as $key => $change) {
+            $op = $change['op'] ?? null;
+            if ($op === 'set') {
+                $diff[] = (isset($values[$key]) ? '~ ' : '+ ').$key.'=••••';
+            } elseif ($op === 'unset' && isset($values[$key])) {
                 $diff[] = '- '.$key;
             }
         }
