@@ -30,6 +30,10 @@ final class SealKeyFile
 
     public function seal(int $requestId, #[\SensitiveParameter] string $plaintext): string
     {
+        if ($this->underDataDir()) {
+            throw new SealError('key_file_unsafe');
+        }
+
         return $this->withKey(true, static function (#[\SensitiveParameter] string $key) use ($plaintext): string {
             $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
             return $nonce.sodium_crypto_secretbox($plaintext, $nonce, $key);

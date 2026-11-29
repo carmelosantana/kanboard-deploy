@@ -142,6 +142,30 @@ final class ProcedureTest extends Base
         $this->assertError(-32003, 'conflict', 'wrong_state', 'deployWithdraw', ['request_id' => $id]);
     }
 
+    public function testProtectedEnvRejectsSealKeyUnderDataDirWithoutLeavingARequest(): void
+    {
+        $dir = realpath(DATA_DIR).'/deploy-test-'.bin2hex(random_bytes(12));
+        $path = $dir.'/seal.key';
+        $this->container['deploySealer'] = new Sealer(new SealKeyFile($path));
+        $this->container['deployTargets']->setProtected($this->target, true, $this->users['admin']);
+        $this->login('member');
+
+        try {
+            $this->assertError(-32002, 'backend_unavailable', 'seal_error', 'deployEnvChange', [
+                'task_id' => $this->task, 'target_id' => $this->target, 'set' => ['TOKEN' => self::NEW], 'unset' => [],
+            ]);
+            $this->assertSame(0, $this->container['db']->table('deploy_requests')->count());
+            $this->assertFileDoesNotExist($path);
+        } finally {
+            if (is_file($path)) {
+                unlink($path);
+            }
+            if (is_dir($dir)) {
+                rmdir($dir);
+            }
+        }
+    }
+
     public function testRefreshFollowsOnlyTheRequestedRunAndThrottles(): void
     {
         $other = $this->queued();
