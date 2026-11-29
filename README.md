@@ -7,6 +7,7 @@ Status: pre-release, not listed
 ## Requirements
 
 - Kanboard 1.2.47 or newer and PHP 8.4 or newer.
+- PHP's sodium extension, also required by Vault. The stock `kanboard/kanboard:latest` image uses PHP 8.5 and lacks sodium. Use a PHP 8.4 image with `php84-sodium` installed, such as a build based on `kanboard/kanboard:v1.2.47`.
 - Vault 1.1.0 or newer with Server sharing enabled.
 - Foreman 1.0.0 or newer.
 - Dokploy 0.30.0 or newer.
@@ -50,6 +51,17 @@ Requests for unprotected targets proceed immediately. For a protected request, o
 Pending requests expire after 24 hours. If the target mapping changes while a request is pending, Deploy refuses it at approval time. The requester can withdraw their own pending request. Project members can cancel an in-flight deployment without approval.
 
 Deploy keeps the original request details and appends events as its status changes. Foreman's `deploy.follow` job runs every minute to track runs and expire pending requests. Deploy stores up to 200 scrubbed log lines when a matched run ends.
+
+## MCP tools
+
+Install McpServer 0.1.0 or newer to use Deploy's tools. Both tools are available only in the `full` profile at `/mcp`.
+
+| Tool | Actions |
+| --- | --- |
+| `deploy_read` | `targets` lists project targets, `requests` lists requests, `request` reads one request, `log` reads its log, and `env_keys` lists environment variable names. |
+| `deploy_write` | `run` requests a deploy or redeploy, `env` requests an environment change, `cancel` cancels an in-flight run, and `withdraw` withdraws your own pending request. |
+
+Deploy, redeploy, and environment change requests for protected targets return `pending_approval` and an `approve_url`. A human project manager for the task's project or a Kanboard administrator can open that URL to approve another person's request. Agents cannot approve. The tools never return environment variable values.
 
 ## Agents and JSON-RPC
 

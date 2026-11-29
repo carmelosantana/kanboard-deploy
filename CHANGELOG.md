@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 - Unreleased
+
+### P3 MCP tools
+
+- Added `deploy_read` and `deploy_write` through McpServer.
+- Deploy, redeploy, and environment change requests for protected targets return `pending_approval` with an `approve_url`. An eligible human project manager or Kanboard administrator approves the request in Kanboard. Agents cannot approve.
+
+### Requirements
+
+- Deploy requires PHP's sodium extension, as Vault does. The stock `kanboard/kanboard:latest` image uses PHP 8.5 and lacks sodium. Use a PHP 8.4 image with `php84-sodium` installed.
 
 ### P2 user interface
 

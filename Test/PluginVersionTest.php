@@ -12,7 +12,7 @@ final class PluginVersionTest extends Base
         $plugin = new Plugin($this->container);
         $metadata = json_decode(file_get_contents(__DIR__.'/../plugin.json'), true, 512, JSON_THROW_ON_ERROR);
 
-        $this->assertSame('0.1.0', $plugin->getPluginVersion());
+        $this->assertSame('1.0.0', $plugin->getPluginVersion());
         $this->assertSame($plugin->getPluginVersion(), $metadata['version']);
         $this->assertSame([
             ['plugin' => 'Vault', 'min_version' => '1.1.0', 'reason' => 'holds the Dokploy API key'],
@@ -21,6 +21,7 @@ final class PluginVersionTest extends Base
         $this->assertSame([
             ['plugin' => 'Agents', 'min_version' => '0.5.0', 'reason' => 'agent identities never approve'],
             ['plugin' => 'Harbor', 'min_version' => '2.0.0', 'reason' => 'tokens and theme'],
+            ['plugin' => 'McpServer', 'min_version' => '0.1.0', 'reason' => 'MCP tools for agents'],
         ], $metadata['recommends']);
     }
 

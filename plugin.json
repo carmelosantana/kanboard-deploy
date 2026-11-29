@@ -1,7 +1,7 @@
 {
     "name": "Deploy",
     "description": "Manage deployments from Kanboard.",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "author": "Carmelo Santana",
     "homepage": "https://github.com/carmelosantana/kanboard-deploy",
     "license": "MIT",
@@ -29,6 +29,11 @@
             "plugin": "Harbor",
             "min_version": "2.0.0",
             "reason": "tokens and theme"
+        },
+        {
+            "plugin": "McpServer",
+            "min_version": "0.1.0",
+            "reason": "MCP tools for agents"
         }
     ]
 }
