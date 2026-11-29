@@ -126,9 +126,11 @@ final class DeployProcedureModel
         $target = $this->target($this->positiveInt($targetId));
         $this->requireRead($userId, (int) $target['project_id']);
 
-        return $this->backendRead($target, 'deploy:target', static fn (BackendInterface $backend): array =>
-            array_keys(EnvDiff::parse($backend->env($target))['values']),
-        );
+        return $this->call(fn (): array => $this->backendRead(
+            $this->readableConnection($target),
+            'deploy:target',
+            static fn (BackendInterface $backend): array => array_keys(EnvDiff::parse($backend->env($target))['values']),
+        ));
     }
 
     public function run(mixed $taskId, mixed $targetId, mixed $redeploy): array
@@ -193,7 +195,7 @@ final class DeployProcedureModel
             $this->markRefreshed($requestId, $now);
 
             try {
-                $note = (new Follower($this->container))->follow($request, $target, $now + self::FOLLOW_BUDGET);
+                $note = $this->follow($request, $target, $now);
 
                 return $note ?: null;
             } catch (BackendException $e) {
@@ -208,11 +210,21 @@ final class DeployProcedureModel
             throw $outcome;
         }
         if ($outcome !== null) {
-            try {
-                $outcome();
-            } catch (Throwable) {
-                $this->container['logger']->warning('task_note_write_failed');
-            }
+            $this->writeRefreshNote($outcome);
+        }
+    }
+
+    private function follow(#[\SensitiveParameter] array $request, ?array $target, int $now): Closure|false|null
+    {
+        return (new Follower($this->container))->follow($request, $target, $now + self::FOLLOW_BUDGET);
+    }
+
+    private function writeRefreshNote(Closure $note): void
+    {
+        try {
+            $note();
+        } catch (Throwable) {
+            $this->container['logger']->warning('task_note_write_failed');
         }
     }
 
@@ -224,7 +236,7 @@ final class DeployProcedureModel
 
     private function refreshLog(int $userId, int $requestId, int $targetId, int $tail): string
     {
-        $outcome = $this->container['deployTargets']->withLock($targetId, function (?array $target) use ($userId, $requestId, $tail): string|ResponseException {
+        $outcome = $this->container['deployTargets']->withLock($targetId, function (?array $target) use ($userId, $requestId, $tail): string|Closure|BackendException|ResponseException {
             $request = $this->readRequest($userId, $requestId);
             $now = ($this->container['deployClock'])();
             if (!$this->canReadLive($request, $now)) {
@@ -235,17 +247,27 @@ final class DeployProcedureModel
             }
 
             $this->markRefreshed($requestId, $now);
-            $fetchLines = max($tail, Scrubber::STORED_LINES);
             try {
-                $log = $this->backendRead($target, 'deploy:live', static function (
+                $connection = $this->readableConnection($target);
+                $note = $this->follow($request, $target, $now);
+                if ($note instanceof Closure) {
+                    // The follower recorded the final tail and deferred its task note until after commit.
+                    return $note;
+                }
+                if ($note === false) {
+                    return $request['log_tail'] ?? '';
+                }
+
+                $fetchLines = max($tail, Scrubber::STORED_LINES);
+                $log = $this->call(fn (): string => $this->backendRead($connection, 'deploy:live', static function (
                     BackendInterface $backend,
                     #[\SensitiveParameter] string $key,
                 ) use ($target, $request, $fetchLines): string {
                     $values = EnvDiff::values($backend->env($target));
 
                     return Scrubber::scrub($backend->log($request['remote_deployment_id'], $fetchLines), $key, $values, $fetchLines);
-                });
-            } catch (ResponseException $e) {
+                }));
+            } catch (BackendException|ResponseException $e) {
                 // Keep the shared attempt timestamp when the backend is unavailable.
                 return $e;
             }
@@ -256,8 +278,13 @@ final class DeployProcedureModel
 
             return $log;
         });
-        if ($outcome instanceof ResponseException) {
+        if ($outcome instanceof BackendException || $outcome instanceof ResponseException) {
             throw $outcome;
+        }
+        if ($outcome instanceof Closure) {
+            $this->writeRefreshNote($outcome);
+
+            return $this->readRequest($userId, $requestId)['log_tail'] ?? '';
         }
 
         return $outcome;
@@ -279,7 +306,7 @@ final class DeployProcedureModel
     private function readRequest(int $userId, int $requestId): array
     {
         $request = $this->container['db']->table('deploy_requests')
-            ->columns(...[...self::SUMMARY_FIELDS, 'project_id', 'log_tail', 'refreshed_at', 'expires_at'])
+            ->columns(...[...self::SUMMARY_FIELDS, 'project_id', 'log_tail', 'refreshed_at', 'expires_at', 'started_at'])
             ->eq('id', $requestId)->findOne();
         if ($request === null) {
             $this->problem(self::NOT_PERMITTED, 'project');
@@ -311,22 +338,25 @@ final class DeployProcedureModel
         return $summary;
     }
 
-    private function backendRead(array $target, string $jobRef, Closure $operation): mixed
+    private function readableConnection(array $target): array
     {
-        return $this->call(function () use ($target, $jobRef, $operation): mixed {
-            $connection = $this->container['deployConnections']->getById((int) $target['connection_id']);
-            if ($connection === null) {
-                $this->problem(self::NOT_PERMITTED, 'target');
-            }
-            if ($connection['last_check_status'] === 'version_too_old') {
-                $this->problem(self::BACKEND_UNAVAILABLE, 'version_too_old');
-            }
+        $connection = $this->container['deployConnections']->getById((int) $target['connection_id']);
+        if ($connection === null) {
+            $this->problem(self::NOT_PERMITTED, 'target');
+        }
+        if ($connection['last_check_status'] === 'version_too_old') {
+            $this->problem(self::BACKEND_UNAVAILABLE, 'version_too_old');
+        }
 
-            $key = $this->container['deployKeySource']->key($connection['vault_ref'], $jobRef);
-            $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
+        return $connection;
+    }
 
-            return $operation($backend, $key);
-        });
+    private function backendRead(array $connection, string $jobRef, Closure $operation): mixed
+    {
+        $key = $this->container['deployKeySource']->key($connection['vault_ref'], $jobRef);
+        $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
+
+        return $operation($backend, $key);
     }
 
     private function requireUser(): int

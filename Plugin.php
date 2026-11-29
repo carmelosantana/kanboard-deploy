@@ -119,10 +119,13 @@ class Plugin extends Base
                 $role = $controller === 'DeploySettingsController' ? Role::APP_ADMIN : Role::APP_USER;
                 $this->applicationAccessMap->add($controller, array_keys($actions), $role);
             }
+            // Approval carries only a request_id, so project access is checked in the actions.
             $this->applicationAccessMap->add('DeployApprovalController', ['show', 'approve'], Role::APP_USER);
         }
         if (isset($this->container['projectAccessMap'])) {
             $this->projectAccessMap->add('DeployTargetController', array_keys($routes['DeployTargetController']), Role::PROJECT_MANAGER);
+            // Project authorization middleware requires a project_id or task_id. The request_id
+            // routes (cancel, withdraw and log) check project access inside their actions.
             $this->projectAccessMap->add('DeployTaskController', ['run', 'env', 'cancel', 'withdraw'], Role::PROJECT_MEMBER);
             $this->projectAccessMap->add('DeployTaskController', 'log', Role::PROJECT_VIEWER);
         }

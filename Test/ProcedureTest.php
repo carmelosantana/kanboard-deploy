@@ -204,7 +204,7 @@ final class ProcedureTest extends Base
         $log = $this->call('deployLogRead', $args);
         $this->assertNoSecrets($log);
         $this->assertSame(str_repeat("old\n", 201)."[redacted]\n", $log);
-        $this->assertCount(2, $this->transport->requests);
+        $this->assertCount(3, $this->transport->requests);
         $this->assertSame(self::NOW, (int) $requests->getById($id)['refreshed_at']);
         $this->transport->replies['/api/deployment.readLogs'] = "new\n";
         $this->now += 5;
@@ -212,13 +212,13 @@ final class ProcedureTest extends Base
         $this->assertNoSecrets($log);
         $this->assertSame(str_repeat("old\n", 199)."[redacted]\n", $log);
         $this->assertSame('running', $this->call('deployRequestGet', ['request_id' => $id])['status']);
-        $this->assertCount(2, $this->transport->requests);
+        $this->assertCount(3, $this->transport->requests);
 
         $this->now += 10;
         $this->assertSame("new\n", $this->call('deployLogRead', $args));
         $this->assertSame([
-            '/api/application.one', '/api/deployment.readLogs',
-            '/api/application.one', '/api/deployment.readLogs',
+            '/api/deployment.all', '/api/application.one', '/api/deployment.readLogs',
+            '/api/deployment.all', '/api/application.one', '/api/deployment.readLogs',
         ], array_column($this->transport->requests, 1));
     }
 

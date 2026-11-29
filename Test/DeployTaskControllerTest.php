@@ -5,6 +5,7 @@ namespace Kanboard\Plugin\Deploy\Test;
 use DOMDocument;
 use DOMXPath;
 use Kanboard\Core\Http\Response;
+use Kanboard\Core\Security\AccessMap;
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\EnvDiff;
@@ -139,6 +140,9 @@ final class DeployTaskControllerTest extends DeployPageTestCase
         ]);
         $path = $this->requestPath($id, 'log');
         $script = '<script>alert(1)</script>';
+        $this->transport->replies['/api/deployment.all'] = [
+            ['deploymentId' => 'active-run', 'status' => 'running', 'createdAt' => '2025-11-24T16:00:00Z'],
+        ];
         $this->transport->replies['/api/application.one'] = ['env' => 'TOKEN='.self::OLD_VALUE];
         $this->transport->replies['/api/deployment.readLogs'] =
             str_repeat("build\n", 120).$script."\n".self::OLD_VALUE." test-key-0123456789abcdef\n";
@@ -150,20 +154,49 @@ final class DeployTaskControllerTest extends DeployPageTestCase
         $expected = str_repeat("build\n", 98).$script."\n[redacted] [redacted]\n";
         $this->assertSame([200, $expected, null], $this->page($path, 'viewer'));
         $this->assertLogHeaders('running');
-        $this->assertSame(['/api/application.one', '/api/deployment.readLogs'], array_column($this->transport->requests, 1));
+        $this->assertSame(['/api/deployment.all', '/api/application.one', '/api/deployment.readLogs'], array_column($this->transport->requests, 1));
 
         $this->transport->replies['/api/deployment.readLogs'] = "new build line\n";
         $now += 14;
         $this->assertSame([200, $expected, null], $this->page($path, 'viewer'));
-        $this->assertCount(2, $this->transport->requests);
+        $this->assertCount(3, $this->transport->requests);
         ++$now;
         $this->assertSame([200, "new build line\n", null], $this->page($path, 'viewer'));
-        $this->assertCount(4, $this->transport->requests);
+        $this->assertCount(6, $this->transport->requests);
 
         $this->container['deployRequests']->transition($id, 'done', null, ['log_tail' => "final build line\n"]);
         $this->assertSame([200, "final build line\n", null], $this->page($path, 'viewer'));
         $this->assertLogHeaders('done');
-        $this->assertCount(4, $this->transport->requests);
+        $this->assertCount(6, $this->transport->requests);
+    }
+
+    public function testLogPollFollowsTheFinishedRunAndReturnsTheStoredTail(): void
+    {
+        $target = $this->target('Site', 'app-1');
+        $id = $this->seed($target, 'running', fields: [
+            'remote_deployment_id' => 'finished-run',
+            'refreshed_at' => 1763999985,
+        ]);
+        $path = $this->requestPath($id, 'log');
+        $this->transport->replies['/api/deployment.all'] = [
+            ['deploymentId' => 'finished-run', 'status' => 'done', 'createdAt' => '2025-11-24T16:00:00Z'],
+        ];
+        $this->transport->replies['/api/application.one'] = ['env' => 'TOKEN='.self::OLD_VALUE];
+        $this->transport->replies['/api/deployment.readLogs'] = "finished ".self::OLD_VALUE."\n";
+        $tail = "finished [redacted]\n";
+
+        $this->assertSame([200, $tail, null], $this->page($path, 'viewer'));
+        $this->assertLogHeaders('done');
+        $request = $this->container['deployRequests']->getById($id);
+        $this->assertSame($tail, $request['log_tail']);
+        $this->assertSame(1764000000, (int) $request['refreshed_at']);
+        $this->assertSame([
+            '/api/deployment.all', '/api/application.one', '/api/deployment.readLogs',
+        ], array_column($this->transport->requests, 1));
+
+        $this->assertSame([200, $tail, null], $this->page($path, 'viewer'));
+        $this->assertLogHeaders('done');
+        $this->assertCount(3, $this->transport->requests);
     }
 
     public function testTaskSectionRendersLivePanelsAndEscapesTheStoredTail(): void
@@ -198,6 +231,13 @@ final class DeployTaskControllerTest extends DeployPageTestCase
             $this->assertStringContainsString($needle, $source);
         }
         $this->assertStringNotContainsString('innerHTML', $source);
+    }
+
+    public function testSectionReloadHasAThreeAttemptCapAndPageReloadFallback(): void
+    {
+        $source = file_get_contents(__DIR__.'/../Assets/js/deploy.js');
+        $this->assertStringContainsString('const MAX_SECTION_RELOAD_ATTEMPTS = 3;', $source);
+        $this->assertStringContainsString('window.location.reload()', $source);
     }
 
     public function testOnlyManagersAndAdminsSeeSetupLinkWhenThereAreNoTargets(): void
@@ -500,6 +540,28 @@ final class DeployTaskControllerTest extends DeployPageTestCase
                 $this->assertSame(403, $this->page($this->requestPath($id, $action), $user, [])[0]);
             }
         }
+        $this->assertSame($before, $this->requests());
+        $this->assertSame([], $this->transport->requests);
+    }
+
+    public function testOutsiderCannotReadOrChangeRequestsWithoutProjectAccessMapEntries(): void
+    {
+        $accessMap = $this->container['projectAccessMap'];
+        $mapProperty = new ReflectionProperty(AccessMap::class, 'map');
+        $map = $mapProperty->getValue($accessMap);
+        foreach (['cancel', 'withdraw', 'log'] as $action) {
+            unset($map['deploytaskcontroller'][$action]);
+        }
+        $mapProperty->setValue($accessMap, $map);
+
+        $target = $this->target('Production', 'app-1', true);
+        $pending = $this->seed($target, 'pending_approval', 'outsider');
+        $queued = $this->seed($target, 'queued', fields: ['refreshed_at' => null]);
+        $before = $this->requests();
+
+        $this->assertSame(403, $this->page($this->requestPath($queued, 'cancel'), 'outsider', [])[0]);
+        $this->assertSame(403, $this->page($this->requestPath($pending, 'withdraw'), 'outsider', [])[0]);
+        $this->assertSame(403, $this->page($this->requestPath($queued, 'log'), 'outsider')[0]);
         $this->assertSame($before, $this->requests());
         $this->assertSame([], $this->transport->requests);
     }

@@ -1,6 +1,7 @@
 document.addEventListener('DOMContentLoaded', () => {
     const activeStatuses = new Set(['queued', 'running']);
     const endedStatuses = new Set(['done', 'error', 'cancelled', 'withdrawn', 'expired', 'refused']);
+    const MAX_SECTION_RELOAD_ATTEMPTS = 3;
     const isActive = (panel) => activeStatuses.has(panel.dataset.deployStatus);
 
     function pollLogs(section) {
@@ -10,6 +11,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         let refreshSection = false;
+        let sectionReloadAttempts = 0;
         async function poll() {
             if (!section.isConnected) {
                 return;
@@ -34,6 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }));
 
             if (refreshSection) {
+                sectionReloadAttempts += 1;
                 try {
                     const response = await fetch(window.location.href, {cache: 'no-store'});
                     if (response.ok) {
@@ -47,6 +50,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 } catch {
                     // Retry reloading the section without polling the ended request.
+                }
+                if (sectionReloadAttempts >= MAX_SECTION_RELOAD_ATTEMPTS) {
+                    window.location.reload();
+                    return;
                 }
             }
             window.setTimeout(poll, 5000);
