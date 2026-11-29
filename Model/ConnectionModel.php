@@ -9,11 +9,13 @@ use Kanboard\Plugin\Deploy\Backend\CheckResult;
 use PDO;
 use Pimple\Container;
 use RuntimeException;
+use Throwable;
 
 final class ConnectionModel
 {
     private const TABLE = 'deploy_connections';
     private const SHARES = 'deploy_connection_projects';
+    private const TARGETS = 'deploy_targets';
 
     public function __construct(private readonly Container $container)
     {
@@ -53,6 +55,24 @@ final class ConnectionModel
     public function getById(int $id): ?array
     {
         return $this->container['db']->table(self::TABLE)->eq('id', $id)->findOne();
+    }
+
+    public function allForSettings(): array
+    {
+        $db = $this->container['db'];
+        $shares = [];
+        foreach ($db->table(self::SHARES)->findAll() as $share) {
+            $shares[$share['connection_id']][$share['project_id']] = true;
+        }
+
+        $connections = $db->table(self::TABLE)
+            ->columns('id', 'name', 'base_url', 'allow_private', 'last_check_status', 'backend_version')
+            ->asc('name')->findAll();
+        foreach ($connections as &$connection) {
+            $connection['shares'] = $shares[$connection['id']] ?? [];
+        }
+
+        return $connections;
     }
 
     public function share(int $connectionId, int $projectId): void
@@ -95,6 +115,47 @@ final class ConnectionModel
     public function remove(int $id): void
     {
         $this->container['db']->table(self::TABLE)->eq('id', $id)->remove();
+    }
+
+    public function targetsCount(int $id): int
+    {
+        return $this->container['db']->table(self::TARGETS)->eq('connection_id', $id)->count();
+    }
+
+    /** @return list<string> Projects whose targets prevented removal. */
+    public function removeIfUnused(int $id): array
+    {
+        $db = $this->container['db'];
+        $pdo = $db->getConnection();
+        $pdo->beginTransaction();
+        try {
+            // Lock the parent row against foreign-key inserts before checking for targets.
+            if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+                $pdo->prepare('UPDATE '.self::TABLE.' SET id = id WHERE id = ?')->execute([$id]);
+            } else {
+                $lock = $pdo->prepare('SELECT id FROM '.self::TABLE.' WHERE id = ? FOR UPDATE');
+                $lock->execute([$id]);
+                $lock->closeCursor();
+            }
+
+            $projects = [];
+            if ($this->targetsCount($id) > 0) {
+                $projectIds = $db->table(self::TARGETS)->eq('connection_id', $id)
+                    ->distinct()->findAllByColumn('project_id');
+                $projects = array_column($this->container['projectModel']->getAllByIds($projectIds), 'name');
+            }
+            if ($projects === []) {
+                $this->remove($id);
+            }
+            $pdo->commit();
+
+            return $projects;
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     public function recordCheck(int $id, string $status, ?CheckResult $result): void

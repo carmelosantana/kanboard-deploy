@@ -11,6 +11,12 @@ final class Access
     {
     }
 
+    public function isAppAdmin(int $userId): bool
+    {
+        $user = $this->container['userModel']->getById($userId);
+        return ($user['role'] ?? null) === Role::APP_ADMIN;
+    }
+
     public function canRequest(int $userId, int $taskId, int $targetId): ?string
     {
         $task = $this->container['taskFinderModel']->getById($taskId);
@@ -68,8 +74,7 @@ final class Access
 
     private function projectRole(int $userId, int $projectId): string
     {
-        $user = $this->container['userModel']->getById($userId);
-        if (($user['role'] ?? null) === Role::APP_ADMIN) {
+        if ($this->isAppAdmin($userId)) {
             return Role::PROJECT_MANAGER;
         }
 

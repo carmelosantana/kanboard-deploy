@@ -1,0 +1,150 @@
+<?php
+
+namespace Kanboard\Plugin\Deploy\Controller;
+
+use DomainException;
+use InvalidArgumentException;
+use Kanboard\Core\Controller\AccessForbiddenException;
+use Kanboard\Plugin\Deploy\Model\Access;
+use Kanboard\Plugin\Deploy\Model\ConnectionChecker;
+use Kanboard\Plugin\Deploy\Model\SetupChecks;
+
+final class SettingsController extends BaseDeployController
+{
+    public function index(): void
+    {
+        $this->requireAdmin();
+        $this->renderSettings();
+    }
+
+    public function save(): void
+    {
+        $actorId = $this->requirePost();
+        try {
+            $this->deployConnections->create($this->request->getRawFormValues(), $actorId);
+        } catch (InvalidArgumentException | DomainException) {
+            $this->flash->failure($this->reasonMessage(-32602, null));
+            $this->renderSettings();
+            return;
+        }
+
+        $this->flash->success(t('Connection added.'));
+        $this->redirectToSettings();
+    }
+
+    public function check(): void
+    {
+        $this->requirePost();
+        try {
+            $status = (new ConnectionChecker($this->container))->check($this->connectionId())['status'];
+            match ($status) {
+                'ok' => $this->flash->success(t('Connection check passed.')),
+                'warn_owner_key' => $this->flash->failure(t('This connection uses an owner or admin key. Use a Dokploy member key with access only to the services you deploy.')),
+                'rate_limited' => $this->flash->failure($this->reasonMessage(-32002, $status).' '.t('Dokploy rate-limited the connection check (HTTP 429).')),
+                default => $this->flash->failure($this->reasonMessage(-32002, $status)),
+            };
+        } catch (InvalidArgumentException) {
+            $this->flash->failure($this->reasonMessage(-32602, null));
+        }
+
+        $this->redirectToSettings();
+    }
+
+    public function share(): void
+    {
+        $this->changeShare(true);
+    }
+
+    public function unshare(): void
+    {
+        $this->changeShare(false);
+    }
+
+    public function remove(): void
+    {
+        $this->requirePost();
+        try {
+            $projects = $this->deployConnections->removeIfUnused($this->connectionId());
+            if ($projects === []) {
+                $this->flash->success(t('Connection removed.'));
+            } else {
+                $this->flash->failure(t('Remove the targets in these projects first: %s.', implode(', ', $projects)));
+            }
+        } catch (InvalidArgumentException) {
+            $this->flash->failure($this->reasonMessage(-32602, null));
+        }
+
+        $this->redirectToSettings();
+    }
+
+    private function changeShare(bool $share): void
+    {
+        $this->requirePost();
+        try {
+            $connectionId = $this->connectionId();
+            $projectId = $this->positiveId($this->request->getRawValue('project_id'));
+            if ($share) {
+                $this->deployConnections->share($connectionId, $projectId);
+                $this->flash->success(t('Connection shared.'));
+            } else {
+                $this->deployConnections->unshare($connectionId, $projectId);
+                $this->flash->success(t('Connection unshared.'));
+            }
+        } catch (InvalidArgumentException | DomainException) {
+            $this->flash->failure($this->reasonMessage(-32602, null));
+        }
+
+        $this->redirectToSettings();
+    }
+
+    private function requireAdmin(): int
+    {
+        $userId = (int) $this->userSession->getId();
+        if (!(new Access($this->container))->isAppAdmin($userId)) {
+            throw new AccessForbiddenException();
+        }
+
+        return $userId;
+    }
+
+    private function requirePost(): int
+    {
+        $userId = $this->requireAdmin();
+        if (!$this->request->isPost()) {
+            throw new AccessForbiddenException();
+        }
+        $this->checkCSRFForm();
+
+        return $userId;
+    }
+
+    private function connectionId(): int
+    {
+        return $this->positiveId($this->request->getStringParam('connection_id'));
+    }
+
+    private function positiveId(mixed $value): int
+    {
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($id === false) {
+            throw new InvalidArgumentException();
+        }
+
+        return $id;
+    }
+
+    private function renderSettings(): void
+    {
+        $this->response->html($this->helper->layout->config('Deploy:config/settings', [
+            'title' => t('Deploy settings'),
+            'connections' => $this->deployConnections->allForSettings(),
+            'projects' => array_column($this->projectModel->getAll(), 'name', 'id'),
+            'checks' => (new SetupChecks($this->container))->all(),
+        ]));
+    }
+
+    private function redirectToSettings(): void
+    {
+        $this->response->redirect($this->helper->url->to('SettingsController', 'index', ['plugin' => 'Deploy']));
+    }
+}
