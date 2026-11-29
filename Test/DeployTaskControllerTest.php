@@ -412,8 +412,10 @@ final class DeployTaskControllerTest extends DeployPageTestCase
                 [, $body] = $this->page($this->taskPath());
                 if ($protected) {
                     $this->assertSame(['/api/application.one'], array_column($calls, 1));
-                    $this->assertNotEmpty($request['sealed_values']);
-                    $this->assertStringNotContainsString($request['sealed_values'], $body);
+                    // Postgres returns BYTEA columns as streams.
+                    $sealed = is_resource($request['sealed_values']) ? stream_get_contents($request['sealed_values']) : $request['sealed_values'];
+                    $this->assertNotEmpty($sealed);
+                    $this->assertStringNotContainsString($sealed, $body);
                     $this->assertStringContainsString('Deploy request '.$id.' needs approval.', $body);
                     $this->assertApprovalLink($this->xpath($body), $id);
                 } else {
