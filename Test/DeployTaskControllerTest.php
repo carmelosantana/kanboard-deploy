@@ -4,11 +4,13 @@ namespace Kanboard\Plugin\Deploy\Test;
 
 use DOMDocument;
 use DOMXPath;
+use Kanboard\Core\Http\Response;
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\EnvDiff;
 use Kanboard\Plugin\Deploy\Model\SealKeyFile;
 use Kanboard\Plugin\Deploy\Model\Sealer;
+use ReflectionProperty;
 
 require_once __DIR__.'/DeployHarness.php';
 require_once __DIR__.'/DeployPageTestCase.php';
@@ -122,6 +124,80 @@ final class DeployTaskControllerTest extends DeployPageTestCase
         [$status, $body] = $this->page($this->taskPath(), 'outsider');
         $this->assertSame(403, $status);
         $this->assertStringNotContainsString('id="deploy"', $body);
+    }
+
+    public function testViewerReadsLivePlainTextLogWithTheSharedThrottle(): void
+    {
+        $now = 1764000000;
+        $this->container['deployClock'] = $this->container->protect(static function () use (&$now): int {
+            return $now;
+        });
+        $target = $this->target('Site', 'app-1');
+        $id = $this->seed($target, 'running', fields: [
+            'remote_deployment_id' => 'active-run',
+            'refreshed_at' => null,
+        ]);
+        $path = $this->requestPath($id, 'log');
+        $script = '<script>alert(1)</script>';
+        $this->transport->replies['/api/application.one'] = ['env' => 'TOKEN='.self::OLD_VALUE];
+        $this->transport->replies['/api/deployment.readLogs'] =
+            str_repeat("build\n", 120).$script."\n".self::OLD_VALUE." test-key-0123456789abcdef\n";
+
+        $this->assertSame(403, $this->page($path, 'outsider')[0]);
+        $this->assertSame(403, $this->page($path, 'viewer', [])[0]);
+        $this->assertSame([], $this->transport->requests);
+
+        $expected = str_repeat("build\n", 98).$script."\n[redacted] [redacted]\n";
+        $this->assertSame([200, $expected, null], $this->page($path, 'viewer'));
+        $this->assertLogHeaders('running');
+        $this->assertSame(['/api/application.one', '/api/deployment.readLogs'], array_column($this->transport->requests, 1));
+
+        $this->transport->replies['/api/deployment.readLogs'] = "new build line\n";
+        $now += 14;
+        $this->assertSame([200, $expected, null], $this->page($path, 'viewer'));
+        $this->assertCount(2, $this->transport->requests);
+        ++$now;
+        $this->assertSame([200, "new build line\n", null], $this->page($path, 'viewer'));
+        $this->assertCount(4, $this->transport->requests);
+
+        $this->container['deployRequests']->transition($id, 'done', null, ['log_tail' => "final build line\n"]);
+        $this->assertSame([200, "final build line\n", null], $this->page($path, 'viewer'));
+        $this->assertLogHeaders('done');
+        $this->assertCount(4, $this->transport->requests);
+    }
+
+    public function testTaskSectionRendersLivePanelsAndEscapesTheStoredTail(): void
+    {
+        $target = $this->target('Site', 'app-1');
+        $queued = $this->seed($target, 'queued');
+        $running = $this->seed($target, 'running');
+        $done = $this->seed($target, 'done', fields: ['log_tail' => "Finished\n<script>alert(1)</script>"]);
+
+        [$status, $body] = $this->page($this->taskPath(), 'viewer');
+        $this->assertSame(200, $status);
+        $xpath = $this->xpath($body);
+        $section = '//section[@id="deploy"]';
+        foreach (['queued' => $queued, 'running' => $running] as $state => $id) {
+            $path = $this->requestPath($id, 'log');
+            $this->assertSame(1, $xpath->query($section.'//pre[@data-deploy-log="'.$path.'" and @data-deploy-status="'.$state.'"]')->length);
+        }
+        $this->assertSame(2, $xpath->query($section.'//pre[@data-deploy-log]')->length);
+        $this->assertSame(0, $xpath->query($section.'//pre[@data-deploy-log="'.$this->requestPath($done, 'log').'"]')->length);
+        $this->assertStringContainsString('Finished'."\n".'&lt;script&gt;alert(1)&lt;/script&gt;', $body);
+        $this->assertSame(0, $xpath->query($section.'//script')->length);
+        $this->assertSame([], $this->transport->requests);
+    }
+
+    public function testLogPollingUsesTextAndTheFiveSecondActiveStatusGate(): void
+    {
+        $source = file_get_contents(__DIR__.'/../Assets/js/deploy.js');
+        foreach ([
+            '[data-deploy-log]', 'dataset.deployStatus', "'queued'", "'running'",
+            'textContent =', '5000', 'X-Deploy-Status',
+        ] as $needle) {
+            $this->assertStringContainsString($needle, $source);
+        }
+        $this->assertStringNotContainsString('innerHTML', $source);
     }
 
     public function testOnlyManagersAndAdminsSeeSetupLinkWhenThereAreNoTargets(): void
@@ -521,6 +597,15 @@ final class DeployTaskControllerTest extends DeployPageTestCase
     {
         $this->assertSame(302, $response[0]);
         $this->assertSame($this->taskPath(), parse_url($response[2], PHP_URL_PATH));
+    }
+
+    private function assertLogHeaders(string $status): void
+    {
+        $headers = (new ReflectionProperty(Response::class, 'httpHeaders'))->getValue($this->container['response']);
+        $this->assertSame('text/plain; charset=utf-8', $headers['Content-Type'] ?? null);
+        $this->assertSame('no-store', $headers['Cache-Control'] ?? null);
+        $this->assertSame('nosniff', $headers['X-Content-Type-Options'] ?? null);
+        $this->assertSame($status, $headers['X-Deploy-Status'] ?? null);
     }
 
     private function assertApprovalLink(DOMXPath $xpath, int $id, ?\DOMNode $context = null): void

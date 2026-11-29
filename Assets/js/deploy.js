@@ -1,4 +1,65 @@
 document.addEventListener('DOMContentLoaded', () => {
+    const activeStatuses = new Set(['queued', 'running']);
+    const endedStatuses = new Set(['done', 'error', 'cancelled', 'withdrawn', 'expired', 'refused']);
+    const isActive = (panel) => activeStatuses.has(panel.dataset.deployStatus);
+
+    function pollLogs(section) {
+        const panels = [...section.querySelectorAll('[data-deploy-log]')].filter(isActive);
+        if (panels.length === 0) {
+            return;
+        }
+
+        let refreshSection = false;
+        async function poll() {
+            if (!section.isConnected) {
+                return;
+            }
+
+            await Promise.all(panels.filter(isActive).map(async (panel) => {
+                try {
+                    const response = await fetch(panel.dataset.deployLog, {cache: 'no-store'});
+                    const status = response.headers.get('X-Deploy-Status');
+                    if (!response.ok || !status) {
+                        return;
+                    }
+
+                    panel.textContent = await response.text();
+                    if (activeStatuses.has(status) || endedStatuses.has(status)) {
+                        panel.dataset.deployStatus = status;
+                    }
+                    refreshSection ||= endedStatuses.has(status);
+                } catch {
+                    // Keep the current log and retry on the next poll.
+                }
+            }));
+
+            if (refreshSection) {
+                try {
+                    const response = await fetch(window.location.href, {cache: 'no-store'});
+                    if (response.ok) {
+                        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+                        const replacement = page.getElementById('deploy');
+                        if (replacement) {
+                            section.replaceWith(replacement);
+                            pollLogs(replacement);
+                            return;
+                        }
+                    }
+                } catch {
+                    // Retry reloading the section without polling the ended request.
+                }
+            }
+            window.setTimeout(poll, 5000);
+        }
+
+        window.setTimeout(poll, 5000);
+    }
+
+    const deploySection = document.getElementById('deploy');
+    if (deploySection) {
+        pollLogs(deploySection);
+    }
+
     document.querySelectorAll('[data-deploy-env-rows]').forEach((rows) => {
         const add = rows.closest('form').querySelector('[data-deploy-env-add]');
         rows.querySelectorAll('[data-deploy-env-remove]').forEach((button) => {

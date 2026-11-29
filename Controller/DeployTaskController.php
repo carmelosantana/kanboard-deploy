@@ -12,6 +12,7 @@ use Kanboard\Plugin\Deploy\Model\DeployProcedureModel;
 final class DeployTaskController extends BaseDeployController
 {
     private const SECTION_REFRESH_LIMIT = 5;
+    private const LOG_LINES = 100;
 
     // The task hook already supplies the task. Use the template helper's Kanboard context.
     public static function sectionData(?Base $context = null, array $task = []): array
@@ -19,6 +20,9 @@ final class DeployTaskController extends BaseDeployController
         if ($context === null) {
             throw new AccessForbiddenException();
         }
+
+        // Extend the existing request table render with log panels.
+        $context->template->setTemplateOverride('Deploy:task/requests', 'Deploy:task/log');
 
         return (new self($context->container))->loadSection($task);
     }
@@ -139,6 +143,36 @@ final class DeployTaskController extends BaseDeployController
         $this->changeRequest('withdraw');
     }
 
+    public function log(): void
+    {
+        $this->response
+            ->withHeader('Cache-Control', 'no-store')
+            ->withHeader('X-Content-Type-Options', 'nosniff');
+        $requestId = $this->request->getIntegerParam('request_id');
+        if ($this->request->getMethod() !== 'GET' || $requestId <= 0) {
+            throw new AccessForbiddenException();
+        }
+
+        try {
+            $tail = (new DeployProcedureModel($this->container))->log($requestId, self::LOG_LINES);
+        } catch (ResponseException $exception) {
+            $code = $exception->getCode();
+            if ($code === -32001) {
+                throw new AccessForbiddenException();
+            }
+            $reason = $exception->getData()['reason'] ?? null;
+            $this->response->text($this->reasonMessage($code, $reason), $code === -32002 ? 503 : 500);
+            return;
+        }
+
+        // Read the recorded status without competing with the live log for the shared refresh gate.
+        $request = $this->db->table('deploy_requests')->columns('status')->eq('id', $requestId)->findOne();
+        if ($request === null) {
+            throw new AccessForbiddenException();
+        }
+        $this->response->withHeader('X-Deploy-Status', $request['status'])->text($tail);
+    }
+
     private function loadSection(array $task): array
     {
         $taskId = (int) $task['id'];
@@ -180,6 +214,7 @@ final class DeployTaskController extends BaseDeployController
         $expired = array_fill_keys($expiredIds, true);
 
         $refreshes = 0;
+        $logPanels = [];
         foreach ($requests as &$request) {
             if ($refreshes < self::SECTION_REFRESH_LIMIT && in_array($request['status'], ['queued', 'running'], true)) {
                 ++$refreshes;
@@ -192,6 +227,18 @@ final class DeployTaskController extends BaseDeployController
 
             if (isset($expired[$request['id']])) {
                 $request['status'] = 'expired';
+            }
+            if (in_array($request['status'], ['queued', 'running'], true)) {
+                $logPanels[] = ['id' => $request['id'], 'status' => $request['status'], 'tail' => ''];
+            } elseif (in_array($request['status'], ['done', 'error', 'cancelled'], true)) {
+                try {
+                    $tail = $procedure->log($request['id'], self::LOG_LINES);
+                    if ($tail !== '') {
+                        $logPanels[] = ['id' => $request['id'], 'status' => null, 'tail' => $tail];
+                    }
+                } catch (ResponseException $exception) {
+                    $this->logger->warning($exception::class);
+                }
             }
             $request['can_withdraw'] = $canWrite && $request['status'] === 'pending_approval'
                 && $access->canWithdraw($userId, $request) === null;
@@ -208,6 +255,7 @@ final class DeployTaskController extends BaseDeployController
             'targets' => $targets,
             'targetLabels' => array_column($targets, 'label', 'id'),
             'requests' => $requests,
+            'logPanels' => $logPanels,
             'usernames' => array_column($users, 'username', 'id'),
             'canWrite' => $canWrite,
             'showSetup' => $showSetup,
