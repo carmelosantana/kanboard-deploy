@@ -118,7 +118,7 @@ final class SchemaTest extends Base
 
     public function testRequestAndEventColumns(): void
     {
-        $this->assertSame(2, VERSION);
+        $this->assertSame(3, VERSION);
         $requests = $this->columns('deploy_requests');
         $this->assertEqualsCanonicalizing([
             'id', 'task_id', 'project_id', 'target_id', 'action', 'requested_by', 'via', 'status',
@@ -174,16 +174,16 @@ final class SchemaTest extends Base
         $this->assertFalse($foreignKey);
     }
 
-    public function testTaskDeletionCascadesToRequestsAndEvents(): void
+    public function testTaskDeletionPreservesRequestsAndEvents(): void
     {
         $db = $this->container['db'];
         [$task, $request] = $this->insertRequestWithEvent();
-        $this->assertTrue($db->table('tasks')->eq('id', $task)->remove());
-        $this->assertSame(0, $db->table('deploy_requests')->eq('id', $request)->count());
-        $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
+        $this->assertTrue($this->container['taskModel']->remove($task));
+        $this->assertSame(1, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(1, $db->table('deploy_events')->eq('request_id', $request)->count());
     }
 
-    public function testProjectDeletionCascadesToRequestsAndEventsAfterTaskMoves(): void
+    public function testProjectDeletionPreservesRequestsAndEventsAfterTaskMoves(): void
     {
         $db = $this->container['db'];
         [$task, $request] = $this->insertRequestWithEvent();
@@ -191,8 +191,8 @@ final class SchemaTest extends Base
         $this->assertTrue($db->table('projects')->eq('id', $this->project)->remove());
         $this->assertSame(1, $db->table('tasks')->eq('id', $task)->eq('project_id', $this->otherProject)->count());
         $this->assertSame(0, $db->table('deploy_targets')->eq('id', $this->target)->count());
-        $this->assertSame(0, $db->table('deploy_requests')->eq('id', $request)->count());
-        $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
+        $this->assertSame(1, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(1, $db->table('deploy_events')->eq('request_id', $request)->count());
     }
 
     public function testDeletingProjectWithItsOwnRequestAlsoDeletesTheTarget(): void
@@ -202,7 +202,29 @@ final class SchemaTest extends Base
         $this->assertTrue($db->table('projects')->eq('id', $this->project)->remove());
         $this->assertSame(0, $db->table('tasks')->eq('id', $task)->count());
         $this->assertSame(0, $db->table('deploy_targets')->eq('id', $this->target)->count());
-        $this->assertSame(0, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(1, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(1, $db->table('deploy_events')->eq('request_id', $request)->count());
+    }
+
+    public function testSqliteUpgradePreservesExistingAuditRowsAndEventCascade(): void
+    {
+        if (DB_DRIVER !== 'sqlite') {
+            $this->markTestSkipped('SQLite migration test');
+        }
+
+        $pdo = $this->container['db']->getConnection();
+        $pdo->exec('DROP TABLE deploy_events');
+        $pdo->exec('DROP TABLE deploy_requests');
+        \Kanboard\Plugin\Deploy\Schema\version_2($pdo);
+        [, $request] = $this->insertRequestWithEvent();
+        $pdo->beginTransaction();
+        \Kanboard\Plugin\Deploy\Schema\version_3($pdo);
+        $pdo->commit();
+
+        $db = $this->container['db'];
+        $this->assertSame(1, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(1, $db->table('deploy_events')->eq('request_id', $request)->count());
+        $this->assertTrue($db->table('deploy_requests')->eq('id', $request)->remove());
         $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
     }
 

@@ -187,6 +187,25 @@ final class FollowerTest extends Base
             $this->transport->requests);
     }
 
+    public function testFollowsQueuedRequestAfterTaskDeletion(): void
+    {
+        $id = $this->queued();
+        $this->transport->replies['/api/deployment.all'] = [
+            $this->remote('remote-run', $this->request($id)['title_token'], 'done'),
+        ];
+        $this->terminalReplies();
+        $this->assertTrue($this->container['taskModel']->remove($this->task));
+
+        $logger = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $logger->expects($this->never())->method('warning')->with('task_note_write_failed');
+        unset($this->container['logger']);
+        $this->container['logger'] = $logger;
+
+        $this->assertSame('done', $this->tick());
+        $this->assertSame('done', $this->request($id)['status']);
+        $this->events($id, ['requested', 'submitted', 'matched', 'finished']);
+    }
+
     public static function endStates(): array
     {
         return [['done'], ['error'], ['cancelled']];

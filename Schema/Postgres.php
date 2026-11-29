@@ -2,7 +2,7 @@
 
 namespace Kanboard\Plugin\Deploy\Schema;
 
-const VERSION = 2;
+const VERSION = 3;
 
 function version_1($pdo): void
 {
@@ -87,4 +87,17 @@ function version_2($pdo): void
         FOREIGN KEY (request_id) REFERENCES deploy_requests(id) ON DELETE CASCADE
     )');
     $pdo->exec('CREATE INDEX IF NOT EXISTS deploy_events_request_idx ON deploy_events(request_id)');
+}
+
+function version_3($pdo): void
+{
+    $constraints = $pdo->query("SELECT constraint_name FROM information_schema.table_constraints
+        WHERE table_schema = current_schema() AND table_name = 'deploy_requests'
+        AND constraint_type = 'FOREIGN KEY'
+        AND constraint_name IN ('deploy_requests_task_id_fkey', 'deploy_requests_project_id_fkey')")
+        ->fetchAll(\PDO::FETCH_COLUMN);
+
+    foreach ($constraints as $name) {
+        $pdo->exec('ALTER TABLE deploy_requests DROP CONSTRAINT "'.str_replace('"', '""', $name).'"');
+    }
 }

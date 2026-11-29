@@ -36,12 +36,17 @@ class TaskNotes
 
     private function write(int $taskId, int $actorId, string $message): void
     {
+        $tasks = $this->container['taskFinderModel'];
+        if (! $tasks->exists($taskId)) {
+            return;
+        }
+
         $saved = $this->container['commentModel']->create([
             'task_id' => $taskId,
             'user_id' => $actorId,
             'comment' => str_replace(["\r", "\n"], ' ', $message),
         ]);
-        if ($saved === false) {
+        if ($saved === false && $tasks->exists($taskId)) {
             throw new RuntimeException('task_note_write_failed');
         }
     }

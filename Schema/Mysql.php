@@ -2,7 +2,7 @@
 
 namespace Kanboard\Plugin\Deploy\Schema;
 
-const VERSION = 2;
+const VERSION = 3;
 
 function version_1($pdo): void
 {
@@ -90,4 +90,16 @@ function version_2($pdo): void
         data TEXT NOT NULL,
         FOREIGN KEY (request_id) REFERENCES deploy_requests(id) ON DELETE CASCADE
     ) ENGINE=InnoDB CHARSET=utf8mb4');
+}
+
+function version_3($pdo): void
+{
+    $constraints = $pdo->query("SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'deploy_requests'
+        AND COLUMN_NAME IN ('task_id', 'project_id') AND REFERENCED_TABLE_NAME IS NOT NULL")
+        ->fetchAll(\PDO::FETCH_COLUMN);
+
+    foreach ($constraints as $name) {
+        $pdo->exec('ALTER TABLE deploy_requests DROP FOREIGN KEY `'.str_replace('`', '``', $name).'`');
+    }
 }
