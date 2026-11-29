@@ -154,6 +154,7 @@ final class EnvDiff
         }
 
         $keyPattern = '/\A'.self::KEY.'\z/';
+        $bytes = 0;
         foreach ($set as $key => $value) {
             // A line break could introduce an assignment outside the reviewed selector.
             if (! is_string($key) || ! preg_match($keyPattern, $key)
@@ -161,6 +162,10 @@ final class EnvDiff
             ) {
                 throw new InvalidArgumentException('bad_env');
             }
+            $bytes += strlen($value);
+        }
+        if ($bytes > 262144) {
+            throw new InvalidArgumentException('bad_env');
         }
         $distinctUnset = [];
         foreach ($unset as $key) {

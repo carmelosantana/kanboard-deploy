@@ -86,6 +86,15 @@ final class RequestModel
             ->exists();
     }
 
+    public function countPending(int $targetId, int $requesterId): int
+    {
+        return $this->container['db']->table(self::TABLE)
+            ->eq('target_id', $targetId)
+            ->eq('status', 'pending_approval')
+            ->eq('requested_by', $requesterId)
+            ->count();
+    }
+
     public function setPendingSeal(int $id, #[\SensitiveParameter] string $blob): void
     {
         $pdo = $this->container['db']->getConnection();

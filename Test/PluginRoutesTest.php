@@ -174,6 +174,7 @@ final class PluginRoutesTest extends DeployPageTestCase
             'own_request_only' => 'Only the requester can withdraw this request.',
             'step_up' => 'Password or 2FA code not accepted.',
             'jsonrpc_app' => 'This action needs a signed-in user.',
+            'pending_limit' => 'You have too many requests waiting for approval on this target.',
             'in_flight' => 'A deploy is already running on this target.',
             'stale_env' => 'The environment changed in Dokploy since this request. Make a new request.',
             'expired' => 'This request has expired.',

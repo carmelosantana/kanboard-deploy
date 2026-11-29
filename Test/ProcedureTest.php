@@ -283,6 +283,58 @@ final class ProcedureTest extends Base
         $this->assertNull($final['scrub_values']);
     }
 
+    public function testPendingLimitAppliesPerRequesterOnTheTarget(): void
+    {
+        $this->container['deployTargets']->setProtected($this->target, true, $this->users['admin']);
+        $this->login('member');
+        $args = ['task_id' => $this->task, 'target_id' => $this->target];
+        $ids = [];
+        for ($index = 0; $index < 5; ++$index) {
+            $pending = $this->call('deployRun', $args);
+            $this->assertSame('pending_approval', $pending['status']);
+            $ids[] = $pending['request_id'];
+        }
+        $this->assertError(-32003, 'conflict', 'pending_limit', 'deployRun', $args);
+        $this->assertError(-32003, 'conflict', 'pending_limit', 'deployEnvChange', $args + [
+            'set' => ['TOKEN' => self::NEW], 'unset' => [],
+        ]);
+        $this->login('manager');
+        $this->assertSame('pending_approval', $this->call('deployRun', $args)['status']);
+        $this->login('member');
+        $this->call('deployWithdraw', ['request_id' => $ids[0]]);
+        $this->assertSame('pending_approval', $this->call('deployRun', $args)['status']);
+    }
+
+    public function testEnvChangesRejectMoreThan256KiBInSetValues(): void
+    {
+        $this->login('member');
+        $set = [];
+        for ($index = 0; $index < 8; ++$index) {
+            $set['VALUE_'.$index] = str_repeat('é', 16384);
+        }
+        $args = ['task_id' => $this->task, 'target_id' => $this->target, 'unset' => []];
+        $this->assertError(-32602, 'Invalid params', null, 'deployEnvChange', $args + [
+            'set' => $set + ['EXTRA' => str_repeat('a', 1024)],
+        ]);
+        $this->assertSame(0, $this->container['db']->table('deploy_requests')->count());
+        $this->assertSame([], $this->transport->requests);
+        $this->assertSame('done', $this->call('deployEnvChange', $args + ['set' => $set])['status']);
+    }
+
+    public function testLiveLogCachesOnlyTheLast64KiB(): void
+    {
+        $id = $this->queued();
+        $this->container['deployRequests']->transition($id, 'running', null, ['remote_deployment_id' => 'run-1']);
+        $this->login('viewer');
+        $line = str_repeat('x', 1023)."\r\n";
+        $last = "last\n";
+        $this->transport->replies['/api/deployment.readLogs'] = str_repeat($line, 199).$last;
+        $args = ['request_id' => $id, 'tail' => 200];
+
+        $this->assertTrue($this->call('deployLogRead', $args) === str_repeat($line, 199).$last);
+        $this->assertTrue($this->call('deployLogRead', $args) === str_repeat($line, 63).$last);
+    }
+
     public function testStrictArgumentsAndErrorMapping(): void
     {
         $this->login('member');

@@ -29,7 +29,7 @@ final class DeployProcedureModel
             'unauthorized', 'rate_limited', 'redirect_refused', 'http_error', 'timeout', 'unreachable',
             'bad_response', 'insecure_url', 'key_unavailable', 'version_too_old', 'seal_error',
         ],
-        self::CONFLICT => ['in_flight', 'stale_env', 'expired', 'wrong_state', 'mapping_changed'],
+        self::CONFLICT => ['in_flight', 'stale_env', 'expired', 'wrong_state', 'mapping_changed', 'pending_limit'],
     ];
 
     private const STATUSES = [
@@ -117,7 +117,7 @@ final class DeployProcedureModel
             $log = $this->call(fn (): string => $this->refreshLog($userId, $requestId, (int) $request['target_id'], $tail));
         }
 
-        return self::tail($log, $tail);
+        return Scrubber::tail($log, $tail);
     }
 
     public function envKeys(mixed $targetId): array
@@ -250,7 +250,7 @@ final class DeployProcedureModel
         }
     }
 
-    private function canReadLive(array $request, int $now): bool
+    private function canReadLive(#[\SensitiveParameter] array $request, int $now): bool
     {
         return $request['status'] === 'running' && $request['remote_deployment_id'] !== null
             && $this->needsRefresh($request, $now);
@@ -299,7 +299,7 @@ final class DeployProcedureModel
 
             $pdo = $this->container['db']->getConnection();
             $pdo->prepare('UPDATE deploy_requests SET log_tail = ? WHERE id = ?')
-                ->execute([self::tail($log, Scrubber::STORED_LINES), $requestId]);
+                ->execute([Scrubber::storedTail($log), $requestId]);
 
             return $log;
         });
@@ -319,13 +319,6 @@ final class DeployProcedureModel
     {
         $pdo = $this->container['db']->getConnection();
         $pdo->prepare('UPDATE deploy_requests SET refreshed_at = ? WHERE id = ?')->execute([$now, $requestId]);
-    }
-
-    private static function tail(#[\SensitiveParameter] string $log, int $tail): string
-    {
-        $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
-
-        return implode('', array_slice($lines, -$tail));
     }
 
     private function readRequest(int $userId, int $requestId, bool $withScrubValues = false): array

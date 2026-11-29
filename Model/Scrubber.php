@@ -5,6 +5,7 @@ namespace Kanboard\Plugin\Deploy\Model;
 final class Scrubber
 {
     public const STORED_LINES = 200;
+    private const STORED_BYTES = 65536;
 
     public static function scrub(
         #[\SensitiveParameter] string $log,
@@ -22,10 +23,28 @@ final class Scrubber
             }
         }
 
-        $log = self::redact(self::stripAnsi($log), $secrets);
-        $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
+        return self::tail(self::redact(self::stripAnsi($log), $secrets), $tail);
+    }
 
-        return implode('', array_slice($lines, -$tail));
+    public static function storedTail(#[\SensitiveParameter] string $log): string
+    {
+        return self::tail($log, self::STORED_LINES, self::STORED_BYTES);
+    }
+
+    public static function tail(#[\SensitiveParameter] string $log, int $tail, int $maxBytes = PHP_INT_MAX): string
+    {
+        $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
+        $start = count($lines);
+        $first = max(0, $start - $tail);
+        while ($start > $first) {
+            $maxBytes -= strlen($lines[$start - 1]);
+            if ($maxBytes < 0) {
+                break;
+            }
+            --$start;
+        }
+
+        return implode('', array_slice($lines, $start));
     }
 
     public static function isEnvSecret(#[\SensitiveParameter] mixed $value): bool

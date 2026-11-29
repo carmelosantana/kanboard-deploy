@@ -19,6 +19,7 @@ final class RequestService
     private const NOT_PERMITTED = -32001;
     private const BACKEND_UNAVAILABLE = -32002;
     private const CONFLICT = -32003;
+    private const PENDING_LIMIT = 5;
 
     private readonly Access $access;
     private readonly TaskNotes $notes;
@@ -59,6 +60,10 @@ final class RequestService
             $this->authorize($this->access->canRequest($userId, $taskId, $targetId));
             $snapshot = $this->snapshot($target);
             $protected = $snapshot['protected'];
+            $requests = $this->container['deployRequests'];
+            if ($protected && $requests->countPending($targetId, $userId) >= self::PENDING_LIMIT) {
+                throw new DomainException('pending_limit', self::CONFLICT);
+            }
             $status = $protected ? 'pending_approval' : 'approved';
             $expiresAt = $protected ? ($this->container['deployClock'])() + 86400 : null;
             $fields = [
@@ -86,7 +91,6 @@ final class RequestService
                 $this->checkInFlight($targetId);
             }
 
-            $requests = $this->container['deployRequests'];
             $id = $requests->create($fields, ['target' => $snapshot]);
             $notes[] = fn () => $this->notes->requested($taskId, $userId, $id, $action, $snapshot['label']);
 

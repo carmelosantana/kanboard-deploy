@@ -20,6 +20,7 @@ final class Follower
 {
     private const CURSOR = 'deploy_follow_cursor';
     private const LOST_AFTER = 600;
+    private const BATCH_SIZE = 100;
 
     private readonly TaskNotes $notes;
 
@@ -38,7 +39,7 @@ final class Follower
         $statement = $pdo->prepare(
             "SELECT id, target_id FROM deploy_requests WHERE id > ? AND (
                 status IN ('queued', 'running') OR (status = 'pending_approval' AND expires_at <= ?)
-            ) ORDER BY id",
+            ) ORDER BY id LIMIT ".self::BATCH_SIZE,
         );
         $statement->execute([$cursor, $clock()]);
         $candidates = $statement->fetchAll(PDO::FETCH_ASSOC);
@@ -83,6 +84,10 @@ final class Follower
                 $this->container['logger']->warning('task_note_write_failed');
             }
             $last = $id;
+        }
+
+        if (count($candidates) === self::BATCH_SIZE) {
+            return $this->result('more', $cursor, $last);
         }
 
         return $this->result('done', $cursor, 0);
@@ -209,7 +214,7 @@ final class Follower
             }
 
             return $this->finish(
-                $request, $run->status, ['remote_deployment_id' => $run->id, 'log_tail' => $log],
+                $request, $run->status, ['remote_deployment_id' => $run->id, 'log_tail' => Scrubber::storedTail($log)],
                 ['status' => $run->status], $commentId,
             );
         }

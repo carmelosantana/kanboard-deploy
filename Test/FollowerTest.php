@@ -371,6 +371,39 @@ final class FollowerTest extends Base
         $this->assertSame(['/api/deployment.all', '/api/deployment.allByCompose'], array_column($this->transport->requests, 1));
     }
 
+    public function testFollowerProcessesAtMostOneHundredCandidatesPerRun(): void
+    {
+        $runs = [];
+        for ($index = 0; $index < 150; ++$index) {
+            $id = $this->queued();
+            $runs[] = $this->remote('run-'.$id, $this->request($id)['title_token'], 'running');
+        }
+        $this->transport->replies['/api/deployment.all'] = $runs;
+        $db = $this->container['db'];
+
+        $this->assertSame('more', $this->tick(self::NOW + 3600));
+        $this->assertSame(100, $db->table('deploy_requests')->eq('status', 'running')->count());
+        $this->assertSame(50, $db->table('deploy_requests')->eq('status', 'queued')->count());
+        $this->assertSame('done', $this->tick(self::NOW + 3600));
+        $this->assertSame(150, $db->table('deploy_requests')->eq('status', 'running')->count());
+    }
+
+    public function testStoredFinalLogKeepsOnlyCompleteLinesWithinTheByteCap(): void
+    {
+        $id = $this->queued();
+        $this->transport->replies['/api/deployment.all'] = [
+            $this->remote('remote-run', $this->request($id)['title_token'], 'done'),
+        ];
+        $firstLine = str_repeat('x', 1023)."\n";
+        $lastLine = str_repeat('z', 1023)."\n";
+        $this->transport->replies['/api/deployment.readLogs'] = str_repeat($firstLine, 199).$lastLine;
+
+        $this->assertSame('done', $this->tick());
+        $log = $this->request($id)['log_tail'];
+        $this->assertLessThanOrEqual(65536, strlen($log));
+        $this->assertTrue($log === str_repeat($firstLine, 63).$lastLine, 'The tail must keep the latest complete lines');
+    }
+
     public function testForemanHookRegistersAndRunsWithoutForeman(): void
     {
         $listeners = $this->container['hook']->getListeners('foreman:jobs');
