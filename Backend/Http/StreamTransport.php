@@ -8,6 +8,7 @@ use Kanboard\Plugin\Deploy\Backend\BackendException;
 
 final class StreamTransport implements Transport
 {
+    private const HEADER_CAP = 64 * 1024;
     private const ERROR_BODY_CAP = 8192;
     private const SUCCESS_BODY_CAP = 4 * 1024 * 1024;
 
@@ -15,7 +16,7 @@ final class StreamTransport implements Transport
     private readonly Closure $resolver;
 
     /** @var Closure(string, resource): (resource|false) */
-    private readonly Closure $opener;
+    private readonly ?Closure $opener;
 
     public function __construct(
         private readonly bool $allowPrivate = false,
@@ -27,7 +28,7 @@ final class StreamTransport implements Transport
             static fn (string $host): array => gethostbynamel($host) ?: [],
             static fn (string $host): array => array_column(dns_get_record($host, DNS_AAAA) ?: [], 'ipv6'),
         ))(...);
-        $this->opener = ($opener ?? static fn (string $url, $context) => fopen($url, 'r', false, $context))(...);
+        $this->opener = $opener === null ? null : $opener(...);
     }
 
     /**
@@ -72,7 +73,7 @@ final class StreamTransport implements Transport
             return true;
         }, E_WARNING);
 
-        $deadline = microtime(true) + $this->timeout;
+        $deadline = hrtime(true) / 1e9 + $this->timeout;
         try {
             [$url, $hostHeader, $tlsPeer] = $this->validatedUrl($url);
             $headers[] = 'Host: '.$hostHeader;
@@ -88,12 +89,7 @@ final class StreamTransport implements Transport
                 $url .= (str_contains($url, '?') ? '&' : '?').$query;
             }
 
-            $openBudget = $deadline - microtime(true);
-            if ($openBudget <= 0) {
-                throw new BackendException('timeout');
-            }
-            // Leave room for the wrapper to truncate its timeout to whole milliseconds.
-            $options['timeout'] = $openBudget + 0.001;
+            $options['timeout'] = $this->remaining($deadline) / 1e6;
             $options['header'] = $headers;
             $contextOptions = ['http' => $options];
             if ($tlsPeer !== null) {
@@ -105,17 +101,32 @@ final class StreamTransport implements Transport
                 ];
             }
             $context = stream_context_create($contextOptions);
-            $wrapperTimedOut = false;
-            $stream = ($this->opener)($url, $context);
+            // The HTTP wrapper reads the full response header inside fopen(), where
+            // its inactivity timeout cannot enforce a total deadline.
+            $stream = $this->opener === null
+                ? $this->connect($url, $context, $deadline)
+                : ($this->opener)($url, $context);
             if ($stream === false) {
-                // The wrapper can report timeouts while reading headers as a generic open failure.
-                $timedOut = $wrapperTimedOut || microtime(true) >= $deadline;
+                $timedOut = $wrapperTimedOut || hrtime(true) / 1e9 >= $deadline;
                 throw new BackendException($timedOut ? 'timeout' : 'unreachable');
             }
 
             try {
-                $metadata = stream_get_meta_data($stream);
-                $status = $this->status($metadata['wrapper_data'] ?? []);
+                $buffer = '';
+                $responseHeaders = [];
+                if ($this->opener === null) {
+                    $parts = parse_url($url);
+                    $target = $parts['path'].(isset($parts['query']) ? '?'.$parts['query'] : '');
+                    $content = $options['content'] ?? '';
+                    if (isset($options['content'])) {
+                        $headers[] = 'Content-Length: '.strlen($content);
+                    }
+                    $this->send($stream, "$method $target HTTP/1.1\r\n".implode("\r\n", $headers)."\r\n\r\n".$content, $deadline);
+                    [$status, $responseHeaders] = $this->readHeaders($stream, $buffer, $deadline);
+                } else {
+                    $status = $this->status(stream_get_meta_data($stream)['wrapper_data'] ?? []);
+                }
+
                 $errorKeys = [];
                 $readLimit = self::SUCCESS_BODY_CAP + 1;
                 if ($status < 200 || $status >= 300) {
@@ -123,22 +134,7 @@ final class StreamTransport implements Transport
                     // Read enough to redact any encoded key that crosses the detail cap.
                     $readLimit = self::ERROR_BODY_CAP + max(array_map('strlen', $errorKeys));
                 }
-                $body = '';
-                do {
-                    $remaining = (int) ceil(($deadline - microtime(true)) * 1_000_000);
-                    if ($remaining <= 0) {
-                        throw new BackendException('timeout', $status);
-                    }
-                    stream_set_timeout($stream, intdiv($remaining, 1_000_000), $remaining % 1_000_000);
-                    $chunk = fread($stream, min(8192, $readLimit - strlen($body)));
-                    if ($wrapperTimedOut || stream_get_meta_data($stream)['timed_out'] || microtime(true) >= $deadline) {
-                        throw new BackendException('timeout', $status);
-                    }
-                    if ($chunk === false) {
-                        throw new BackendException('unreachable', $status);
-                    }
-                    $body .= $chunk;
-                } while (strlen($body) < $readLimit && !feof($stream));
+                $body = $this->readBody($stream, $buffer, $responseHeaders, $readLimit, $deadline, $status);
             } finally {
                 fclose($stream);
             }
@@ -147,6 +143,181 @@ final class StreamTransport implements Transport
         }
 
         return $this->decode(new Response($status, $body), $method, $key, $errorKeys);
+    }
+
+    private function connect(string $url, $context, float $deadline)
+    {
+        $parts = parse_url($url);
+        $tls = $parts['scheme'] === 'https';
+        $port = $parts['port'] ?? ($tls ? 443 : 80);
+        $remaining = $this->remaining($deadline);
+        $stream = stream_socket_client('tcp://'.$parts['host'].':'.$port, $errno, $error, $remaining / 1e6, STREAM_CLIENT_CONNECT, $context);
+        if ($stream === false || !$tls) {
+            return $stream;
+        }
+
+        try {
+            $this->setTimeout($stream, $deadline);
+            if (stream_socket_enable_crypto($stream, true, STREAM_CRYPTO_METHOD_TLS_CLIENT) === true) {
+                return $stream;
+            }
+            $this->checkTimeout($stream, $deadline);
+        } catch (BackendException $exception) {
+            fclose($stream);
+            throw $exception;
+        }
+        fclose($stream);
+        return false;
+    }
+
+    private function remaining(float $deadline, ?int $status = null): int
+    {
+        $remaining = (int) ceil(($deadline - hrtime(true) / 1e9) * 1e6);
+        if ($remaining <= 0) {
+            throw new BackendException('timeout', $status);
+        }
+        return $remaining;
+    }
+
+    private function setTimeout($stream, float $deadline, ?int $status = null): void
+    {
+        $remaining = $this->remaining($deadline, $status);
+        stream_set_timeout($stream, intdiv($remaining, 1_000_000), $remaining % 1_000_000);
+    }
+
+    private function checkTimeout($stream, float $deadline, ?int $status = null): void
+    {
+        if (hrtime(true) / 1e9 >= $deadline || stream_get_meta_data($stream)['timed_out']) {
+            throw new BackendException('timeout', $status);
+        }
+    }
+
+    private function send($stream, #[\SensitiveParameter] string $request, float $deadline): void
+    {
+        while ($request !== '') {
+            $this->setTimeout($stream, $deadline);
+            $written = fwrite($stream, $request);
+            $this->checkTimeout($stream, $deadline);
+            if (!$written) {
+                throw new BackendException('unreachable');
+            }
+            $request = substr($request, $written);
+        }
+    }
+
+    private function read($stream, int $length, float $deadline, ?int $status): string
+    {
+        $this->setTimeout($stream, $deadline, $status);
+        $chunk = fread($stream, $length);
+        $this->checkTimeout($stream, $deadline, $status);
+        if ($chunk === false) {
+            throw new BackendException('unreachable', $status);
+        }
+        return $chunk;
+    }
+
+    private function readLine($stream, #[\SensitiveParameter] string &$buffer, int $limit, float $deadline, ?int $status): string
+    {
+        while (($newline = strpos($buffer, "\n")) === false && strlen($buffer) < $limit) {
+            $chunk = $this->read($stream, min(8192, $limit - strlen($buffer)), $deadline, $status);
+            if ($chunk === '') {
+                break;
+            }
+            $buffer .= $chunk;
+        }
+        if ($newline === false || $newline >= $limit) {
+            throw new BackendException('bad_response', $status);
+        }
+        $line = substr($buffer, 0, $newline + 1);
+        $buffer = substr($buffer, $newline + 1);
+        return $line;
+    }
+
+    private function readHeaders($stream, #[\SensitiveParameter] string &$buffer, float $deadline): array
+    {
+        $remaining = self::HEADER_CAP;
+        do {
+            $line = $this->readLine($stream, $buffer, $remaining, $deadline, null);
+            $remaining -= strlen($line);
+            $status = $this->status([rtrim($line, "\r\n")]);
+            $headers = [];
+            do {
+                $line = $this->readLine($stream, $buffer, $remaining, $deadline, $status);
+                $remaining -= strlen($line);
+                $line = rtrim($line, "\r\n");
+                if (str_contains($line, ':')) {
+                    [$name, $value] = explode(':', $line, 2);
+                    $name = strtolower($name);
+                    $headers[$name] = isset($headers[$name]) ? $headers[$name].','.trim($value) : trim($value);
+                }
+            } while ($line !== '');
+        } while ($status >= 100 && $status < 200 && $status !== 101);
+
+        return [$status, $headers];
+    }
+
+    private function readBody(
+        $stream,
+        #[\SensitiveParameter] string &$buffer,
+        #[\SensitiveParameter] array $headers,
+        int $limit,
+        float $deadline,
+        int $status,
+    ): string {
+        if ($status === 204 || $status === 304 || ($status >= 100 && $status < 200)) {
+            return '';
+        }
+        $encoding = $headers['transfer-encoding'] ?? '';
+        if (preg_match('/(?:^|,)\s*chunked$/iD', $encoding)) {
+            return $this->readChunked($stream, $buffer, $limit, $deadline, $status);
+        }
+        $length = $encoding === '' ? ($headers['content-length'] ?? null) : null;
+        if ($length !== null && preg_match('/^[0-9]+$/D', $length) !== 1) {
+            throw new BackendException('bad_response', $status);
+        }
+        $length = $length === null ? null : min((int) $length, $limit);
+        $body = $this->readBytes($stream, $buffer, $length ?? $limit, $deadline, $status);
+        if ($length !== null && strlen($body) !== $length) {
+            throw new BackendException('bad_response', $status);
+        }
+        return $body;
+    }
+
+    private function readChunked($stream, #[\SensitiveParameter] string &$buffer, int $limit, float $deadline, int $status): string
+    {
+        $body = '';
+        while (strlen($body) < $limit) {
+            $line = $this->readLine($stream, $buffer, 8192, $deadline, $status);
+            if (!preg_match('/^([0-9a-f]+)(?:;[^\r\n]*)?\r\n$/iD', $line, $match)) {
+                throw new BackendException('bad_response', $status);
+            }
+            $size = hexdec($match[1]);
+            if ($size === 0) {
+                break;
+            }
+            $length = min($size, $limit - strlen($body));
+            $chunk = $this->readBytes($stream, $buffer, $length, $deadline, $status);
+            if (strlen($chunk) !== $length
+                || ($length === $size && $this->readBytes($stream, $buffer, 2, $deadline, $status) !== "\r\n")) {
+                throw new BackendException('bad_response', $status);
+            }
+            $body .= $chunk;
+        }
+        return $body;
+    }
+
+    private function readBytes($stream, #[\SensitiveParameter] string &$buffer, int $length, float $deadline, int $status): string
+    {
+        $value = substr($buffer, 0, $length);
+        $buffer = substr($buffer, strlen($value));
+        while (strlen($value) < $length && !feof($stream)) {
+            $chunk = $this->read($stream, min(8192, $length - strlen($value)), $deadline, $status);
+            if ($chunk === '') {
+                break;
+            }
+            $value .= $chunk;
+        }
+        return $value;
     }
 
     /** @return array{string, string, ?string} Pinned URL, Host header value and TLS peer name. */
@@ -178,7 +349,7 @@ final class StreamTransport implements Transport
             throw new BackendException('insecure_url');
         }
         foreach ($addresses as $address) {
-            $kind = self::classifyAddress($address);
+            $kind = self::classifyAddress($address, $scheme === 'https');
             if ($kind === 'blocked'
                 || ($kind === 'private' && !$this->allowPrivate)
                 || ($scheme === 'http' && $kind !== 'private')) {
@@ -195,7 +366,7 @@ final class StreamTransport implements Transport
         return [$pinnedUrl, $host.$port, $scheme === 'https' ? $literal : null];
     }
 
-    private static function classifyAddress(string $address): string
+    private static function classifyAddress(string $address, bool $allowTunnels): string
     {
         $bytes = inet_pton($address);
         if ($bytes === false) {
@@ -210,7 +381,7 @@ final class StreamTransport implements Transport
                 return 'private';
             }
 
-            $bytes = self::embeddedIpv4($bytes) ?? $bytes;
+            $bytes = self::embeddedIpv4($bytes, $allowTunnels) ?? $bytes;
         }
 
         $first = ord($bytes[0]);
@@ -236,7 +407,7 @@ final class StreamTransport implements Transport
         };
     }
 
-    private static function embeddedIpv4(string $bytes): ?string
+    private static function embeddedIpv4(string $bytes, bool $allowTunnels): ?string
     {
         return match (true) {
             // IPv4-compatible, IPv4-mapped, IPv4-translated and well-known NAT64.
@@ -247,8 +418,8 @@ final class StreamTransport implements Transport
             // Local-use NAT64 splits IPv4 around the reserved octet at offset 8.
             str_starts_with($bytes, "\x00\x64\xff\x9b\x00\x01") => substr($bytes, 6, 2).substr($bytes, 9, 2),
             // 6to4 carries the IPv4 address after the prefix. Teredo inverts its client address.
-            str_starts_with($bytes, "\x20\x02") => substr($bytes, 2, 4),
-            str_starts_with($bytes, "\x20\x01\x00\x00") => ~substr($bytes, 12),
+            $allowTunnels && str_starts_with($bytes, "\x20\x02") => substr($bytes, 2, 4),
+            $allowTunnels && str_starts_with($bytes, "\x20\x01\x00\x00") => ~substr($bytes, 12),
             default => null,
         };
     }

@@ -1,5 +1,32 @@
 <?php
 
+// The CLI fixture controls HTTP framing directly.
+if (PHP_SAPI === 'cli') {
+    $listener = fopen('php://fd/3', 'r+');
+    $client = stream_socket_accept($listener, 5);
+    if ($client === false) {
+        exit(1);
+    }
+    stream_set_timeout($client, 2);
+    while (($line = fgets($client)) !== false && $line !== "\r\n") {
+    }
+    if ($argv[1] === 'chunked') {
+        fwrite($client, "HTTP/1.1 100 Continue\r\n\r\n"
+            ."HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            ."5;stub=yes\r\n{\"ok\"\r\n6\r\n:true}\r\n0\r\nX-Stub: done\r\n\r\n");
+        exit;
+    }
+    fwrite($client, "HTTP/1.1 200 OK\r\nX-Stub: ");
+    for ($byte = 0; $byte < 5; ++$byte) {
+        sleep(2);
+        if (@fwrite($client, 'a') !== 1) {
+            exit;
+        }
+    }
+    @fwrite($client, "\r\nContent-Length: 2\r\n\r\n{}");
+    exit;
+}
+
 $directory = getenv('DEPLOY_STUB_DIRECTORY');
 $key = $_SERVER['HTTP_X_API_KEY'] ?? '';
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);

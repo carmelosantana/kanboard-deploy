@@ -182,6 +182,49 @@ final class StreamTransportTest extends Base
         }
     }
 
+    public function testTricklingHeadersTimeOutWithinTheTotalBudget(): void
+    {
+        [$server, $url] = $this->startRawStub('trickle-headers');
+        try {
+            $transport = new StreamTransport(true);
+            $started = hrtime(true);
+            $exception = $this->failure(fn () => $transport->get($url, [], self::KEY));
+            $elapsed = (hrtime(true) - $started) / 1e9;
+            $this->assertSame('timeout', $exception->reason());
+            $this->assertGreaterThanOrEqual(7, $elapsed);
+            $this->assertLessThanOrEqual(9, $elapsed);
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+        }
+    }
+
+    public function testReadsChunkedJsonAfterAnInformationalResponse(): void
+    {
+        [$server, $url] = $this->startRawStub('chunked');
+        try {
+            $this->assertSame(['ok' => true], (new StreamTransport(true))->get($url, [], self::KEY));
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+        }
+    }
+
+    private function startRawStub(string $response): array
+    {
+        $listener = stream_socket_server('tcp://127.0.0.1:0');
+        $this->assertIsResource($listener);
+        $url = 'http://127.0.0.1:'.StubServer::port($listener).'/'.$response;
+        $server = proc_open(
+            [PHP_BINARY, __DIR__.'/Http/stub.php', $response],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w'], 3 => $listener],
+            $pipes,
+        );
+        fclose($listener);
+        $this->assertIsResource($server);
+        return [$server, $url];
+    }
+
     public function testOversizedSuccessIsRejected(): void
     {
         // Killed by removing the success body cap.
@@ -272,6 +315,8 @@ final class StreamTransportTest extends Base
             'private without opt-in' => ['lan.test', ['10.0.0.5'], false],
             'mixed public and private' => ['dokploy.example', ['93.184.216.34', '10.0.0.1'], false],
             'HTTP mixed private and public' => ['dokploy.example', ['10.0.0.1', '2606:4700::1'], true, 'http'],
+            'HTTP 6to4 with private IPv4' => ['lan.test', ['2002:c0a8:0101::1'], true, 'http'],
+            'HTTP Teredo with private IPv4' => ['lan.test', ['2001:0:4136:e378:8000:63bf:3f57:fefe'], true, 'http'],
             'mixed public and blocked IPv6' => ['dokploy.example', ['93.184.216.34', 'fe80::1'], true],
             'no DNS answers' => ['dokploy.example', [], true],
             'invalid DNS answer' => ['dokploy.example', ['93.184.216.34', 'invalid'], true],
@@ -340,6 +385,8 @@ final class StreamTransportTest extends Base
     {
         return [
             'private with opt-in' => ['lan.test', ['10.0.0.5'], true, '10.0.0.5', 'lan.test', ['lan.test']],
+            '6to4 with private IPv4 and opt-in' => ['lan.test', ['2002:c0a8:0101::1'], true, '[2002:c0a8:0101::1]', 'lan.test', ['lan.test']],
+            'Teredo with private IPv4 and opt-in' => ['lan.test', ['2001:0:4136:e378:8000:63bf:3f57:fefe'], true, '[2001:0:4136:e378:8000:63bf:3f57:fefe]', 'lan.test', ['lan.test']],
             'shared address space with opt-in' => ['100.64.0.1', [], true, '100.64.0.1', '100.64.0.1', []],
             'trailing DNS dot' => ['dokploy.example.', ['93.184.216.34'], false, '93.184.216.34', 'dokploy.example', ['dokploy.example'], 'dokploy.example'],
             'public with port' => ['dokploy.example:8443', ['93.184.216.34', '93.184.216.35'], false, '93.184.216.34:8443', 'dokploy.example', ['dokploy.example']],
