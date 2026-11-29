@@ -21,17 +21,12 @@ final class DeployTaskController extends BaseDeployController
             throw new AccessForbiddenException();
         }
 
-        // Extend the existing request table render with log panels.
-        $context->template->setTemplateOverride('Deploy:task/requests', 'Deploy:task/log');
-
         return (new self($context->container))->loadSection($task);
     }
 
     public function run(): void
     {
-        $this->requirePost();
-        $task = $this->getTask();
-        $this->requireMember($task);
+        $task = $this->requirePost(fn (): array => $this->requireMember($this->getTask()));
 
         $targetId = filter_var($this->request->getRawValue('target_id'), FILTER_VALIDATE_INT);
         $redeploy = match ($this->request->getRawValue('redeploy')) {
@@ -48,23 +43,12 @@ final class DeployTaskController extends BaseDeployController
     public function env(): void
     {
         $post = $this->request->isPost();
-        if ($post) {
-            $this->checkCSRFForm();
-        } elseif ($this->request->getMethod() !== 'GET') {
+        if (!$post && $this->request->getMethod() !== 'GET') {
             throw new AccessForbiddenException();
         }
 
-        $task = $this->getTask();
-        $taskId = (int) $task['id'];
-        $targetId = $this->request->getIntegerParam('target_id');
-        $access = new Access($this->container);
-        if ($access->canRequest((int) $this->userSession->getId(), $taskId, $targetId) !== null) {
-            throw new AccessForbiddenException();
-        }
-        $target = $this->deployTargets->getForProject((int) $task['project_id'], $targetId);
-        if ($target === null) {
-            throw new AccessForbiddenException();
-        }
+        [$taskId, $target] = $post ? $this->requirePost($this->envTarget(...)) : $this->envTarget();
+        $targetId = (int) $target['id'];
 
         $procedure = new DeployProcedureModel($this->container);
         $names = $unset = [];
@@ -109,6 +93,23 @@ final class DeployTaskController extends BaseDeployController
             'setNames' => array_pad($names, 3, ''),
             'unsetNames' => array_filter((array) $unset, 'is_string'),
         ]));
+    }
+
+    private function envTarget(): array
+    {
+        $task = $this->getTask();
+        $taskId = (int) $task['id'];
+        $targetId = $this->request->getIntegerParam('target_id');
+        $access = new Access($this->container);
+        if ($access->canRequest((int) $this->userSession->getId(), $taskId, $targetId) !== null) {
+            throw new AccessForbiddenException();
+        }
+        $target = $this->deployTargets->getForProject((int) $task['project_id'], $targetId);
+        if ($target === null) {
+            throw new AccessForbiddenException();
+        }
+
+        return [$taskId, $target];
     }
 
     private function envSet(mixed $names, #[\SensitiveParameter] mixed $values): ?array
@@ -264,30 +265,26 @@ final class DeployTaskController extends BaseDeployController
         ];
     }
 
-    private function requirePost(): void
-    {
-        if (! $this->request->isPost()) {
-            throw new AccessForbiddenException();
-        }
-        $this->checkCSRFForm();
-    }
-
-    private function requireMember(array $scope): void
+    private function requireMember(array $scope): array
     {
         if ((new Access($this->container))->canCancel((int) $this->userSession->getId(), $scope) !== null) {
             throw new AccessForbiddenException();
         }
+
+        return $scope;
     }
 
     private function changeRequest(string $action): void
     {
-        $this->requirePost();
         $requestId = $this->request->getIntegerParam('request_id');
-        $request = $this->db->table('deploy_requests')->columns('task_id', 'project_id')->eq('id', $requestId)->findOne();
-        if ($request === null) {
-            throw new AccessForbiddenException();
-        }
-        $this->requireMember($request);
+        $request = $this->requirePost(function () use ($requestId): array {
+            $request = $this->db->table('deploy_requests')->columns('task_id', 'project_id')->eq('id', $requestId)->findOne();
+            if ($request === null) {
+                throw new AccessForbiddenException();
+            }
+
+            return $this->requireMember($request);
+        });
 
         $taskId = (int) $request['task_id'];
         if ((int) $this->taskFinderModel->getProjectId($taskId) !== (int) $request['project_id']) {

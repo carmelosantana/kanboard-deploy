@@ -20,7 +20,7 @@ final class DeployTargetController extends BaseDeployController
 
     public function services(): void
     {
-        $projectId = $this->requirePost();
+        $projectId = $this->requirePost($this->requireProjectManager(...));
         $connectionId = $this->request->getIntegerParam('connection_id');
         $connections = array_column($this->deployConnections->forProject($projectId), null, 'id');
         if (!isset($connections[$connectionId])) {
@@ -46,7 +46,7 @@ final class DeployTargetController extends BaseDeployController
 
     public function add(): void
     {
-        $projectId = $this->requirePost();
+        $projectId = $this->requirePost($this->requireProjectManager(...));
         $connectionId = filter_var($this->request->getRawValue('connection_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $selection = $this->request->getRawValue('selection');
         $service = is_string($selection) ? json_decode($selection) : null;
@@ -77,7 +77,7 @@ final class DeployTargetController extends BaseDeployController
 
     public function remove(): void
     {
-        $projectId = $this->requirePost();
+        $projectId = $this->requirePost($this->requireProjectManager(...));
         $targetId = $this->targetId($projectId);
         if ($targetId === null) {
             return;
@@ -94,7 +94,7 @@ final class DeployTargetController extends BaseDeployController
 
     public function protect(): void
     {
-        $projectId = $this->requirePost();
+        $projectId = $this->requirePost($this->requireProjectManager(...));
         $targetId = $this->targetId($projectId);
         if ($targetId === null) {
             return;
@@ -161,17 +161,6 @@ final class DeployTargetController extends BaseDeployController
         return $projectId;
     }
 
-    private function requirePost(): int
-    {
-        $projectId = $this->requireProjectManager();
-        if (!$this->request->isPost()) {
-            throw new AccessForbiddenException();
-        }
-        $this->checkCSRFForm();
-
-        return $projectId;
-    }
-
     private function isAdmin(): bool
     {
         return (new Access($this->container))->isAppAdmin((int) $this->userSession->getId());
@@ -186,11 +175,6 @@ final class DeployTargetController extends BaseDeployController
         }
 
         return $id;
-    }
-
-    private function notFound(): void
-    {
-        $this->response->html($this->helper->layout->app('app/notfound', ['title' => t('Page not found')]), 404);
     }
 
     private function redirectToTargets(int $projectId): void

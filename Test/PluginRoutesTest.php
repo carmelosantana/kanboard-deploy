@@ -93,7 +93,7 @@ final class PluginRoutesTest extends DeployPageTestCase
             yield ['deploy/requests/1/'.$action, 'DeployTaskController', $action, Role::APP_USER,
                 $action === 'log' ? Role::PROJECT_VIEWER : Role::PROJECT_MEMBER];
         }
-        foreach (['show', 'approve'] as $action) {
+        foreach (['show', 'approve', 'diff'] as $action) {
             yield ['?controller=DeployApprovalController&action='.$action.'&plugin=Deploy&request_id=1',
                 'DeployApprovalController', $action, Role::APP_USER];
         }

@@ -12,12 +12,13 @@
         'sodium' => t('Sodium'),
         'connections' => t('Connections'),
     ];
+    $statusLabels = ['ok' => e('OK'), 'warn' => e('Warning'), 'fail' => e('Failed')];
     ?>
     <dl>
         <?php foreach ($checks as $id => $status): ?>
-            <div class="deploy-check deploy-status--<?= $this->text->e($status) ?>">
+            <div class="deploy-check">
                 <dt><?= $this->text->e($checkLabels[$id]) ?></dt>
-                <dd><?= $this->text->e($status) ?></dd>
+                <dd><?= $this->render('Deploy:layout/status', ['status' => $status, 'label' => $statusLabels[$status]]) ?></dd>
             </div>
         <?php endforeach ?>
     </dl>
@@ -29,7 +30,9 @@
         <p><?= t('No connections added.') ?></p>
     <?php endif ?>
     <?php foreach ($connections as $connection): ?>
-        <?= $this->render('Deploy:config/connection', ['connection' => $connection, 'projects' => $projects]) ?>
+        <?= $this->render('Deploy:config/connection', [
+            'connection' => $connection, 'projects' => $projects, 'connectionStatusLabel' => $connectionStatusLabel,
+        ]) ?>
     <?php endforeach ?>
 
     <h4><?= t('Add a connection') ?></h4>

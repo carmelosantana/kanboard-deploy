@@ -120,7 +120,7 @@ class Plugin extends Base
                 $this->applicationAccessMap->add($controller, array_keys($actions), $role);
             }
             // Approval carries only a request_id, so project access is checked in the actions.
-            $this->applicationAccessMap->add('DeployApprovalController', ['show', 'approve'], Role::APP_USER);
+            $this->applicationAccessMap->add('DeployApprovalController', ['show', 'approve', 'diff'], Role::APP_USER);
         }
         if (isset($this->container['projectAccessMap'])) {
             $this->projectAccessMap->add('DeployTargetController', array_keys($routes['DeployTargetController']), Role::PROJECT_MANAGER);
@@ -132,10 +132,7 @@ class Plugin extends Base
 
         $this->hook->on('template:config:sidebar', ['template' => 'Deploy:config/sidebar']);
         $this->hook->on('template:project:sidebar', ['template' => 'Deploy:project/sidebar']);
-        // The task section is supplied by the task view.
-        if (is_file(__DIR__.'/Template/task/section.php')) {
-            $this->hook->on('template:task:show:before-subtasks', ['template' => 'Deploy:task/section']);
-        }
+        $this->hook->on('template:task:show:before-subtasks', ['template' => 'Deploy:task/section']);
         $this->hook->on('template:layout:top', [
             'template' => 'Deploy:layout/setup_notice',
             'callable' => fn (): array => [

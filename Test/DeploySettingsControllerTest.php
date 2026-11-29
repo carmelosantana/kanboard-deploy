@@ -51,7 +51,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $this->assertSame(200, $status);
         foreach ([
             'Local &lt;Dokploy&gt;', self::INPUT['base_url'], '0.31.4',
-            '<dd>ok</dd>', 'Web &lt;team&gt;', 'allow_private</dt>', '<dd>Yes</dd>',
+            'Web &lt;team&gt;', 'allow_private</dt>', '<dd>Yes</dd>',
             'Setup guide', 'member user', 'grant it access', '10 requests a day', 'VAULT_SERVER_KEY_FILE',
             'Server', 'consumer', 'password', 'protected', 'Rotate',
             self::PATH.'/connections/'.$id.'/unshare',
@@ -59,10 +59,23 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
             $this->assertStringContainsString($literal, $body);
         }
         foreach (['Vault with Server sharing', 'Foreman', 'DEPLOY_SEAL_KEY_FILE', 'Sodium', 'Connections'] as $check) {
-            $this->assertMatchesRegularExpression('~<dt>'.$check.'</dt>\s*<dd>(ok|warn|fail)</dd>~', $body);
+            $this->assertMatchesRegularExpression('~<dt>'.$check.'</dt>\s*<dd><span class="deploy-status deploy-status--(ok|warn|fail)">(OK|Warning|Failed)</span>\s*</dd>~', $body);
         }
         $this->assertStringNotContainsString('Local <Dokploy>', $body);
         $this->assertStringNotContainsString('Web <team>', $body);
+    }
+
+    public function testConnectionWarningUsesFrozenLabel(): void
+    {
+        $id = $this->connection();
+        $this->container['deployConnections']->recordCheck($id, 'warn_owner_key', null);
+
+        [, $body] = $this->page(self::PATH);
+        $this->assertStringContainsString(
+            '<span class="deploy-status deploy-status--warn_owner_key">The key belongs to a Dokploy owner or admin. Use a member key.</span>',
+            $body,
+        );
+        $this->assertStringNotContainsString('>warn_owner_key<', $body);
     }
 
     public function testSaveCreatesConnectionThroughTheModel(): void

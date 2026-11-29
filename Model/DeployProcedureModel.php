@@ -133,6 +133,28 @@ final class DeployProcedureModel
         ));
     }
 
+    /** Used only to build the masked preview for an approver. */
+    public function currentEnv(int $requestId): string
+    {
+        $userId = $this->requireUser();
+        $request = $this->readRequest($userId, $requestId);
+        $denial = $this->access->canApprove($userId, $request);
+        if ($denial !== null) {
+            $this->problem(self::NOT_PERMITTED, $denial);
+        }
+
+        $target = $this->container['deployTargets']->getForProject((int) $request['project_id'], (int) $request['target_id']);
+        if ($target === null) {
+            $this->problem(self::NOT_PERMITTED, 'target');
+        }
+
+        return $this->call(fn (): string => $this->backendRead(
+            $this->readableConnection($target),
+            'deploy:target',
+            static fn (BackendInterface $backend): string => $backend->env($target),
+        ));
+    }
+
     public function run(mixed $taskId, mixed $targetId, mixed $redeploy): array
     {
         $userId = $this->requireUser();

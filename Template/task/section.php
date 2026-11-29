@@ -61,5 +61,6 @@ $taskParams = ['plugin' => 'Deploy', 'task_id' => (int) $task['id']];
 
     <?php if ($deploy['requests'] !== []): ?>
         <?= $this->render('Deploy:task/requests', $deploy) ?>
+        <?= $this->render('Deploy:task/log', ['logPanels' => $deploy['logPanels']]) ?>
     <?php endif ?>
 </section>

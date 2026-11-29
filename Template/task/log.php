@@ -1,5 +1,3 @@
-<?php require __DIR__.'/requests.php'; ?>
-
 <?php foreach ($logPanels as $panel): ?>
     <figure class="deploy-log">
         <figcaption><?= t('Log for request %s', $panel['id']) ?></figcaption>

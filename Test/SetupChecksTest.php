@@ -20,7 +20,7 @@ final class SetupChecksTest extends DeployPageTestCase
             $this->assertSame('fail', $checks['vault']);
             $this->assertSame('fail', $checks['foreman']);
             $this->assertSame('fail', $checks['seal_key']);
-            $this->assertSame('fail', $checks['connections']);
+            $this->assertSame('warn', $checks['connections']);
         } finally {
             putenv($prior === false ? 'DEPLOY_SEAL_KEY_FILE' : 'DEPLOY_SEAL_KEY_FILE='.$prior);
         }
@@ -41,24 +41,29 @@ final class SetupChecksTest extends DeployPageTestCase
         yield ['manager', false];
     }
 
-    public function testOwnerKeyWarningDoesNotTriggerSetupNotice(): void
+    public function testNoticeOnlyFlagsConnectionsWithoutAPassingCheck(): void
     {
         $this->bootPage();
         $this->signIn('admin');
         $this->container['vaultSecrets'] = new \stdClass();
         $this->container['foremanRegistry'] = new \stdClass();
         $connections = $this->container['deployConnections'];
-        $id = $connections->create([
-            'name' => 'Local',
-            'base_url' => 'https://dokploy.example',
-            'vault_ref' => 'vault://1/api_key',
-        ], (int) $this->container['userSession']->getId());
-        $connections->recordCheck($id, 'warn_owner_key', null);
-
         $prior = getenv('DEPLOY_SEAL_KEY_FILE');
         putenv('DEPLOY_SEAL_KEY_FILE='.__FILE__);
         try {
             $checks = new SetupChecks($this->container);
+            $this->assertSame('warn', $checks->all()['connections']);
+            $this->assertStringNotContainsString('deploy-setup-notice', $this->container['helper']->hook->render('template:layout:top'));
+            $id = $connections->create([
+                'name' => 'Local',
+                'base_url' => 'https://dokploy.example',
+                'vault_ref' => 'vault://1/api_key',
+            ], (int) $this->container['userSession']->getId());
+            $connections->recordCheck($id, 'unauthorized', null);
+            $this->assertSame('fail', $checks->all()['connections']);
+            $this->assertStringContainsString('deploy-setup-notice', $this->container['helper']->hook->render('template:layout:top'));
+
+            $connections->recordCheck($id, 'warn_owner_key', null);
             $this->assertSame([
                 'vault' => 'ok', 'foreman' => 'ok', 'seal_key' => 'ok',
                 'sodium' => 'ok', 'connections' => 'warn',

@@ -29,7 +29,17 @@
 
         <?php if ($details['showDiff']): ?>
             <h3><?= t('Environment changes') ?></h3>
-            <?php if ($details['diff'] === null): ?>
+            <form method="post" action="<?= $this->url->href('DeployApprovalController', 'diff', ['plugin' => 'Deploy', 'request_id' => $requestId]) ?>">
+                <?= $this->form->csrf() ?>
+                <button type="submit" class="btn"><?= t('Preview environment diff') ?></button>
+            </form>
+            <?php if (!$details['preview']): ?>
+                <ul>
+                    <?php foreach ($details['operations'] as $key => $op): ?>
+                        <li><code><?= $this->text->e($key) ?></code>: <?= $this->text->e($op) ?></li>
+                    <?php endforeach ?>
+                </ul>
+            <?php elseif ($details['diff'] === null): ?>
                 <p><?= t('Environment diff unavailable.') ?></p>
             <?php elseif ($details['diff'] === []): ?>
                 <p><?= t('No environment key changes.') ?></p>

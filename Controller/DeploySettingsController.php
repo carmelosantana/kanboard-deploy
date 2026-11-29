@@ -19,7 +19,7 @@ final class DeploySettingsController extends BaseDeployController
 
     public function save(): void
     {
-        $actorId = $this->requirePost();
+        $actorId = $this->requirePost($this->requireAdmin(...));
         try {
             $this->deployConnections->create($this->request->getRawFormValues(), $actorId);
         } catch (InvalidArgumentException | DomainException) {
@@ -34,7 +34,7 @@ final class DeploySettingsController extends BaseDeployController
 
     public function check(): void
     {
-        $this->requirePost();
+        $this->requirePost($this->requireAdmin(...));
         try {
             $status = (new ConnectionChecker($this->container))->check($this->connectionId())['status'];
             match ($status) {
@@ -62,7 +62,7 @@ final class DeploySettingsController extends BaseDeployController
 
     public function remove(): void
     {
-        $this->requirePost();
+        $this->requirePost($this->requireAdmin(...));
         try {
             $projects = $this->deployConnections->removeIfUnused($this->connectionId());
             if ($projects === []) {
@@ -79,7 +79,7 @@ final class DeploySettingsController extends BaseDeployController
 
     private function changeShare(bool $share): void
     {
-        $this->requirePost();
+        $this->requirePost($this->requireAdmin(...));
         try {
             $connectionId = $this->connectionId();
             $projectId = $this->positiveId($this->request->getRawValue('project_id'));
@@ -107,17 +107,6 @@ final class DeploySettingsController extends BaseDeployController
         return $userId;
     }
 
-    private function requirePost(): int
-    {
-        $userId = $this->requireAdmin();
-        if (!$this->request->isPost()) {
-            throw new AccessForbiddenException();
-        }
-        $this->checkCSRFForm();
-
-        return $userId;
-    }
-
     private function connectionId(): int
     {
         return $this->positiveId($this->request->getStringParam('connection_id'));
@@ -140,6 +129,11 @@ final class DeploySettingsController extends BaseDeployController
             'connections' => $this->deployConnections->allForSettings(),
             'projects' => array_column($this->projectModel->getAll(), 'name', 'id'),
             'checks' => (new SetupChecks($this->container))->all(),
+            'connectionStatusLabel' => fn (?string $status): string => match ($status) {
+                null => e('Unchecked'),
+                'ok' => e('OK'),
+                default => e($this->reasonMessage(-32002, $status)),
+            },
         ]));
     }
 

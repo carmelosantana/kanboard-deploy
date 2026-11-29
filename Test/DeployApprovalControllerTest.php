@@ -67,7 +67,7 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
         $this->container['userModel']->update(['id' => $this->userId('manager'), 'password' => self::PASSWORD]);
     }
 
-    public function testPendingEnvPageShowsMaskedDiffAndLocalStepUpForm(): void
+    public function testPendingEnvPageShowsStoredOperationsAndLocalStepUpForm(): void
     {
         $id = $this->pendingEnv();
         $this->container['userModel']->update(['id' => $this->userId('member'), 'username' => 'requester <dev>']);
@@ -84,9 +84,14 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
             $this->assertSame(1, $xpath->query('//time[@datetime="'.gmdate(DATE_ATOM, $time).'"]')->length);
         }
         $this->assertSame(1, $xpath->query('//section[@class="deploy-approval"]//a[@href="/task/'.$this->task.'#deploy"]')->length);
-        foreach (['~ TOKEN=••••', '+ EXTRA=••••', '- LEGACY'] as $line) {
-            $this->assertStringContainsString($line, $body);
+        foreach (['<code>TOKEN</code>: set', '<code>EXTRA</code>: set', '<code>LEGACY</code>: unset'] as $operation) {
+            $this->assertStringContainsString($operation, $body);
         }
+        $diffForm = $xpath->query('//form[contains(@action, "action=diff")]')->item(0);
+        $this->assertNotNull($diffForm);
+        $this->assertSame('post', $diffForm->getAttribute('method'));
+        $this->assertSame(parse_url($this->path($id, 'diff'), PHP_URL_QUERY), parse_url($diffForm->getAttribute('action'), PHP_URL_QUERY));
+        $this->assertSame(1, $xpath->query('.//input[@name="csrf_token"]', $diffForm)->length);
         $form = $this->form($xpath)->item(0);
         $this->assertNotNull($form);
         $this->assertSame('post', $form->getAttribute('method'));
@@ -94,8 +99,38 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
         $this->assertSame(1, $xpath->query('.//input[@name="csrf_token"]', $form)->length);
         $this->assertSame(1, $xpath->query('.//input[@name="password" and @type="password" and not(@value)]', $form)->length);
         $this->assertSame(0, $xpath->query('.//input[@name="otp"]', $form)->length);
+        $this->assertSame([], $this->keySource->reads);
+        $this->assertSame([], $this->transport->requests);
+        $this->assertPending($id);
+    }
+
+    public function testDiffPostReadsEnvOnceAndShowsMaskedChanges(): void
+    {
+        $id = $this->pendingEnv();
+        $before = $this->request($id);
+        [$status, $body] = $this->page($id, 'diff', post: []);
+
+        $this->assertSame(200, $status);
+        $this->assertApprovalHeaders();
+        foreach (['~ TOKEN=••••', '+ EXTRA=••••', '- LEGACY'] as $line) {
+            $this->assertStringContainsString($line, $body);
+        }
+        $this->assertSame(1, $this->form($this->xpath($body))->length);
+        $this->assertSame($before, $this->request($id));
         $this->assertSame([['vault://1/key', 'deploy:target']], $this->keySource->reads);
         $this->assertSame([['GET', '/api/application.one', ['applicationId' => 'app-<web>']]], $this->transport->requests);
+        $this->assertPending($id);
+    }
+
+    public function testDiffRejectsGetAndMissingOrWrongCsrfWithoutReadingEnv(): void
+    {
+        $id = $this->pendingEnv();
+        foreach ([null, ['csrf_token' => null], ['csrf_token' => 'wrong-token']] as $post) {
+            [$status] = $this->page($id, 'diff', post: $post);
+            $this->assertSame(403, $status);
+        }
+        $this->assertSame([], $this->keySource->reads);
+        $this->assertSame([], $this->transport->requests);
         $this->assertPending($id);
     }
 
@@ -125,18 +160,18 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
 
     public function testRefusalsHideFormOnGetAndCannotApproveOnPost(): void
     {
-        $id = $this->pendingDeploy('manager');
+        $id = $this->pendingEnv('manager');
         foreach ([
             'manager' => [200, "You can't approve your own request."],
             'bot' => [200, "Agent accounts can't approve deploys."],
             'member' => [200, "Your project role can't do this."],
             'outsider' => [403, "You don't have access to this project."],
         ] as $user => [$expectedStatus, $message]) {
-            foreach (['show' => null, 'approve' => ['password' => self::PASSWORD]] as $action => $post) {
+            foreach (['show' => null, 'diff' => [], 'approve' => ['password' => self::PASSWORD]] as $action => $post) {
                 [$status, $body] = $this->page($id, $action, $user, $post);
                 $this->assertSame($expectedStatus, $status);
                 $this->assertStringContainsString($message, html_entity_decode($body, ENT_QUOTES, 'UTF-8'));
-                $this->assertSame(0, $this->form($this->xpath($body))->length);
+                $this->assertSame(0, $this->xpath($body)->query('//section[@class="deploy-approval"]//form')->length);
                 if ($user === 'outsider') {
                     $this->assertStringNotContainsString('Production', $body);
                 }
@@ -196,7 +231,7 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
     {
         $id = $this->pendingEnv();
         $this->transport->replies['/api/application.one'] = ['unexpected' => self::OLD_VALUE];
-        [$status, $body] = $this->page($id);
+        [$status, $body] = $this->page($id, 'diff', post: []);
 
         $this->assertSame(200, $status);
         $this->assertStringContainsString('Environment diff unavailable.', $body);
@@ -225,7 +260,7 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
         $id = $this->pendingEnv();
         $this->container['db']->table('deploy_targets')->eq('id', $this->target)->update(['service_kind' => 'bogus']);
 
-        [$status, $body] = $this->page($id);
+        [$status, $body] = $this->page($id, 'diff', post: []);
 
         $this->assertSame(200, $status);
         $this->assertStringContainsString('Environment diff unavailable.', $body);
@@ -288,11 +323,11 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
         return $this->container['deployRequestService']->run($this->userId($requester), $this->task, $this->target, false)['request_id'];
     }
 
-    private function pendingEnv(): int
+    private function pendingEnv(string $requester = 'member'): int
     {
         return $this->container['deployRequests']->create([
             'task_id' => $this->task, 'project_id' => $this->projectId(), 'target_id' => $this->target,
-            'action' => 'env', 'requested_by' => $this->userId('member'), 'via' => 'web',
+            'action' => 'env', 'requested_by' => $this->userId($requester), 'via' => 'web',
             'status' => 'pending_approval', 'expires_at' => self::NOW + 86400,
             'env_keys' => json_encode(EnvDiff::keys(['TOKEN' => self::NEW_VALUE, 'EXTRA' => self::NEW_VALUE], ['LEGACY'])),
             'env_base_hash' => EnvDiff::hash($this->currentEnv()), 'sealed_values' => self::SEALED,
@@ -361,6 +396,6 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
 
     private function form(DOMXPath $xpath): \DOMNodeList
     {
-        return $xpath->query('//section[@class="deploy-approval"]//form');
+        return $xpath->query('//section[@class="deploy-approval"]//form[contains(@action, "action=approve")]');
     }
 }

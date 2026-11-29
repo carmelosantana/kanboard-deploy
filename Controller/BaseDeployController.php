@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Deploy\Controller;
 
 use JsonRPC\Exception\ResponseException;
 use Kanboard\Controller\BaseController;
+use Kanboard\Core\Controller\AccessForbiddenException;
 
 abstract class BaseDeployController extends BaseController
 {
@@ -53,6 +54,21 @@ abstract class BaseDeployController extends BaseController
 
         $this->logger->warning('unknown_reason');
         return 'Something went wrong.';
+    }
+
+    protected function requirePost(callable $access): mixed
+    {
+        if (!$this->request->isPost()) {
+            throw new AccessForbiddenException();
+        }
+        $this->checkCSRFForm();
+
+        return $access();
+    }
+
+    protected function notFound(): void
+    {
+        $this->response->html($this->helper->layout->app('app/notfound', ['title' => t('Page not found')]), 404);
     }
 
     protected function flashProcedureError(ResponseException $exception): void

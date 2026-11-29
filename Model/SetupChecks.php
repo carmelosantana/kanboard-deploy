@@ -31,6 +31,9 @@ final class SetupChecks
         if ($db->table('deploy_connections')->eq('last_check_status', 'ok')->exists()) {
             return 'ok';
         }
-        return $db->table('deploy_connections')->eq('last_check_status', 'warn_owner_key')->exists() ? 'warn' : 'fail';
+        if ($db->table('deploy_connections')->eq('last_check_status', 'warn_owner_key')->exists()) {
+            return 'warn';
+        }
+        return $db->table('deploy_connections')->exists() ? 'fail' : 'warn';
     }
 }

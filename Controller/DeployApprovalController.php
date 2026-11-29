@@ -3,10 +3,11 @@
 namespace Kanboard\Plugin\Deploy\Controller;
 
 use DomainException;
+use JsonRPC\Exception\ResponseException;
 use Kanboard\Core\Controller\AccessForbiddenException;
 use Kanboard\Plugin\Deploy\Model\Access;
+use Kanboard\Plugin\Deploy\Model\DeployProcedureModel;
 use Kanboard\Plugin\Deploy\Model\EnvDiff;
-use Throwable;
 
 final class DeployApprovalController extends BaseDeployController
 {
@@ -17,21 +18,22 @@ final class DeployApprovalController extends BaseDeployController
             throw new AccessForbiddenException();
         }
 
-        $this->renderApproval($this->getDeployRequest());
+        $this->renderApproval(...$this->approvalContext());
+    }
+
+    public function diff(): void
+    {
+        $this->setApprovalHeaders();
+        [$request, $denial] = $this->requirePost($this->approvalContext(...));
+        $this->renderApproval($request, $denial, true);
     }
 
     public function approve(): void
     {
         $this->setApprovalHeaders();
-        if (!$this->request->isPost()) {
-            throw new AccessForbiddenException();
-        }
-        $this->checkCSRFForm();
-
-        $request = $this->getDeployRequest();
-        $userId = (int) $this->userSession->getId();
-        if ($request === null || (new Access($this->container))->canApprove($userId, $request) !== null) {
-            $this->renderApproval($request);
+        [$request, $denial] = $this->requirePost($this->approvalContext(...));
+        if ($denial !== null) {
+            $this->renderApproval($request, $denial);
             return;
         }
 
@@ -40,15 +42,15 @@ final class DeployApprovalController extends BaseDeployController
         $otp = $this->request->getRawValue('otp');
         if (!is_string($password) || ($otp !== null && !is_string($otp))) {
             $this->flash->failure($this->reasonMessage(-32602, null));
-            $this->renderApproval($request);
+            $this->renderApproval($request, $denial);
             return;
         }
 
         try {
-            $result = $this->deployApprovals->approve($requestId, $userId, $password, $otp);
+            $result = $this->deployApprovals->approve($requestId, (int) $this->userSession->getId(), $password, $otp);
         } catch (DomainException $exception) {
             $this->flash->failure($this->reasonMessage($exception->getCode(), $exception->getMessage()));
-            $this->renderApproval($this->getDeployRequest());
+            $this->renderApproval(...$this->approvalContext());
             return;
         }
 
@@ -66,15 +68,21 @@ final class DeployApprovalController extends BaseDeployController
             ->withContentSecurityPolicy(['frame-ancestors' => "'none'"] + $this->container['cspRules']);
     }
 
-    private function getDeployRequest(): ?array
+    /** @return array{?array, ?string} */
+    private function approvalContext(): array
     {
-        return $this->deployRequests->getById($this->request->getIntegerParam('request_id'));
-    }
-
-    private function renderApproval(#[\SensitiveParameter] ?array $request): void
-    {
+        $request = $this->deployRequests->getById($this->request->getIntegerParam('request_id'));
         $userId = (int) $this->userSession->getId();
         $denial = $request === null ? 'project' : (new Access($this->container))->canApprove($userId, $request);
+
+        return [$request, $denial];
+    }
+
+    private function renderApproval(
+        #[\SensitiveParameter] ?array $request,
+        ?string $denial,
+        bool $preview = false,
+    ): void {
         $requestId = (int) ($request['id'] ?? 0);
         $status = $request['status'] ?? null;
         if ($status === 'pending_approval' && (int) $request['expires_at'] <= ($this->container['deployClock'])()) {
@@ -111,13 +119,18 @@ final class DeployApprovalController extends BaseDeployController
                 'showDiff' => $pending && $request['action'] === 'env',
             ];
             if ($pending) {
-                $user = $this->userModel->getById($userId);
+                $user = $this->userModel->getById((int) $this->userSession->getId());
                 $page['canApprove'] = !empty($user['password']);
                 $page['needsOtp'] = !empty($user['twofactor_activated']);
                 $page['showPasswordHint'] = !$page['canApprove'];
             }
             if ($page['details']['showDiff']) {
-                $page['details']['diff'] = $this->readMaskedDiff($target, $request['env_keys']);
+                $envKeys = json_decode($request['env_keys'] ?? '[]', true);
+                $page['details']['operations'] = is_array($envKeys)
+                    ? array_map(static fn (array $change): string => $change['op'], $envKeys)
+                    : [];
+                $page['details']['preview'] = $preview;
+                $page['details']['diff'] = $preview && is_array($envKeys) ? $this->readMaskedDiff($requestId, $envKeys) : null;
             }
         }
 
@@ -125,23 +138,11 @@ final class DeployApprovalController extends BaseDeployController
     }
 
     /** @return list<string>|null */
-    private function readMaskedDiff(?array $target, #[\SensitiveParameter] ?string $envKeys): ?array
+    private function readMaskedDiff(int $requestId, #[\SensitiveParameter] array $envKeys): ?array
     {
-        if ($target === null) {
-            return null;
-        }
-
         try {
-            $connection = $this->deployConnections->getById((int) $target['connection_id']);
-            if ($connection === null || $connection['last_check_status'] === 'version_too_old') {
-                return null;
-            }
-
-            $key = $this->deployKeySource->key($connection['vault_ref'], 'deploy:target');
-            $backend = $this->deployBackends->get($connection['backend'], $connection, $key);
-            return EnvDiff::maskedKeys($backend->env($target), json_decode($envKeys ?? '[]', true, flags: JSON_THROW_ON_ERROR));
-        } catch (Throwable $exception) {
-            $this->logger->warning($exception::class);
+            return EnvDiff::maskedKeys((new DeployProcedureModel($this->container))->currentEnv($requestId), $envKeys);
+        } catch (ResponseException) {
             return null;
         }
     }
