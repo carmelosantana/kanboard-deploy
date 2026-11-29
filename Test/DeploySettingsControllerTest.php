@@ -51,7 +51,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $this->assertSame(200, $status);
         foreach ([
             'Local &lt;Dokploy&gt;', self::INPUT['base_url'], '0.31.4',
-            'Web &lt;team&gt;', 'allow_private</dt>', '<dd>Yes</dd>',
+            'Web &lt;team&gt;', 'Allow private addresses</dt>', '<dd>Yes</dd>',
             'Setup guide', 'member user', 'grant it access', '10 requests a day', 'VAULT_SERVER_KEY_FILE',
             'Server', 'consumer', 'password', 'protected', 'Rotate',
             self::PATH.'/connections/'.$id.'/unshare',
@@ -59,7 +59,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
             $this->assertStringContainsString($literal, $body);
         }
         foreach (['Vault with Server sharing', 'Foreman', 'DEPLOY_SEAL_KEY_FILE', 'Sodium', 'Connections'] as $check) {
-            $this->assertMatchesRegularExpression('~<dt>'.$check.'</dt>\s*<dd><span class="deploy-status deploy-status--(ok|warn|fail)">(OK|Warning|Failed)</span>\s*</dd>~', $body);
+            $this->assertMatchesRegularExpression('~<li data-state="(?:ok|warn|fail)">\s*<span>'.$check.'</span>\s*<span>(?:OK|Warning|Failed)</span>\s*</li>~', $body);
         }
         $this->assertStringNotContainsString('Local <Dokploy>', $body);
         $this->assertStringNotContainsString('Web <team>', $body);
@@ -72,7 +72,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
 
         [, $body] = $this->page(self::PATH);
         $this->assertStringContainsString(
-            '<span class="deploy-status deploy-status--warn_owner_key">The key belongs to a Dokploy owner or admin. Use a member key.</span>',
+            'The key belongs to a Dokploy owner or admin. Use a member key.',
             $body,
         );
         $this->assertStringNotContainsString('>warn_owner_key<', $body);
@@ -119,6 +119,14 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $this->container['deployBackends'] = new BackendRegistry($transport);
 
         $this->assertRedirect($this->page($this->action($id, 'check'), []));
+        [$status, $json, $redirect] = $this->page($this->action($id, 'check').'?format=json', []);
+        $this->assertSame(200, $status);
+        $this->assertNull($redirect);
+        $result = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame(['ok', 'message'], array_keys($result));
+        $this->assertSame($outcome === 'ok', $result['ok']);
+        $this->assertStringContainsString($message, $result['message']);
+
         $row = $this->container['deployConnections']->getById($id);
         $this->assertSame($outcome, $row['last_check_status']);
         $this->assertSame(1764000000, (int) $row['last_check_at']);
@@ -149,6 +157,34 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $this->assertEquals([$id], array_column($model->forProject($other), 'id'));
     }
 
+    public function testRemoveRequiresExplicitConfirmationInPost(): void
+    {
+        $id = $this->connection();
+        foreach ([
+            [$this->action($id, 'remove').'?confirmed=1', []],
+            [$this->action($id, 'remove'), ['confirmed' => 'yes']],
+        ] as [$uri, $post]) {
+            [$status] = $this->page($uri, $post);
+            $this->assertSame(403, $status);
+            $this->assertNotNull($this->container['deployConnections']->getById($id));
+        }
+    }
+
+    public function testConfirmRemoveRendersCoreModalWithConsequences(): void
+    {
+        $id = $this->connection();
+
+        [$status, $body] = $this->page($this->action($id, 'confirmRemove'));
+
+        $this->assertSame(200, $status);
+        $this->assertStringContainsString('class="page-header"', $body);
+        $this->assertStringContainsString('Local &lt;Dokploy&gt;', $body);
+        $this->assertStringContainsString('Deployments using this connection will stop.', $body);
+        $this->assertStringContainsString('name="confirmed" value="1"', $body);
+        $this->assertStringContainsString($this->action($id, 'remove'), $body);
+        $this->assertNotNull($this->container['deployConnections']->getById($id));
+    }
+
     public function testRemoveOnlyDeletesConnectionsWithoutTargets(): void
     {
         $busy = $this->connection();
@@ -172,7 +208,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
             ]));
         }
 
-        $this->assertRedirect($this->page($this->action($busy, 'remove'), []));
+        $this->assertRedirect($this->page($this->action($busy, 'remove'), ['confirmed' => '1']));
         [, $body] = $this->page(self::PATH);
         $this->assertStringContainsString(
             'Remove the targets in these projects first: Production &lt;api&gt;, Production &lt;web&gt;.',
@@ -181,14 +217,14 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $this->assertNotNull($model->getById($busy));
         $this->assertSame(3, $this->container['db']->table('deploy_targets')->eq('connection_id', $busy)->count());
 
-        $this->assertRedirect($this->page($this->action($free, 'remove'), []));
+        $this->assertRedirect($this->page($this->action($free, 'remove'), ['confirmed' => '1']));
         $this->assertNull($model->getById($free));
         $this->assertEquals([$busy], array_column($model->forProject($this->projectId()), 'id'));
     }
 
     public function testRemovingMissingConnectionFlashesInvalidParams(): void
     {
-        $this->assertRedirect($this->page($this->action(999999, 'remove'), []));
+        $this->assertRedirect($this->page($this->action(999999, 'remove'), ['confirmed' => '1']));
         [, $body] = $this->page(self::PATH);
 
         $this->assertStringContainsString('Check the form and try again.', $body);
@@ -199,7 +235,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
     public function testProjectManagerCannotUseSettingsActions(string $action): void
     {
         $id = $this->connection();
-        $post = $action === 'index' ? null : self::INPUT + ['project_id' => (string) $this->projectId()];
+        $post = in_array($action, ['index', 'confirmRemove'], true) ? null : self::INPUT + ['project_id' => (string) $this->projectId()];
         [$status] = $this->page($this->action($id, $action), $post, 'manager');
         $this->assertSame(403, $status);
     }
@@ -216,7 +252,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $before = $this->snapshot($tables);
         $transport = new FakeTransport();
         $this->container['deployBackends'] = new BackendRegistry($transport);
-        $post = $action === 'index' ? null : self::INPUT + ['project_id' => (string) $this->projectId()];
+        $post = in_array($action, ['index', 'confirmRemove'], true) ? null : self::INPUT + ['project_id' => (string) $this->projectId()];
 
         [$status] = $this->page($this->action($id, $action), $post, 'manager');
 
@@ -227,7 +263,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
 
     public static function actions(): iterable
     {
-        foreach (['index', 'save', 'check', 'share', 'unshare', 'remove'] as $action) {
+        foreach (['index', 'save', 'check', 'share', 'unshare', 'confirmRemove', 'remove'] as $action) {
             yield $action => [$action];
         }
     }
@@ -279,6 +315,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         return match ($action) {
             'index' => self::PATH,
             'save' => self::PATH.'/connections/save',
+            'confirmRemove' => self::PATH.'/connections/'.$id.'/confirm-remove',
             default => self::PATH.'/connections/'.$id.'/'.$action,
         };
     }
