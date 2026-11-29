@@ -97,6 +97,7 @@ function version_3($pdo): void
         AND constraint_name IN ('deploy_requests_task_id_fkey', 'deploy_requests_project_id_fkey')")
         ->fetchAll(\PDO::FETCH_COLUMN);
 
+    $pdo->exec('ALTER TABLE deploy_requests ADD COLUMN scrub_values BYTEA NULL');
     foreach ($constraints as $name) {
         $pdo->exec('ALTER TABLE deploy_requests DROP CONSTRAINT "'.str_replace('"', '""', $name).'"');
     }

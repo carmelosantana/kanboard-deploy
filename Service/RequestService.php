@@ -187,7 +187,9 @@ final class RequestService
                 }
                 $keys = json_decode($request['env_keys'], true, flags: JSON_THROW_ON_ERROR);
                 $unset = array_keys(array_filter($keys, static fn (array $key): bool => $key['op'] === 'unset'));
-                $backend->setEnv($target, EnvDiff::apply($current, $set, $unset));
+                $next = EnvDiff::apply($current, $set, $unset);
+                $requests->preserveScrubValues((int) $request['target_id'], EnvDiff::values($current, array_keys($keys)));
+                $backend->setEnv($target, $next);
                 $accepted = true;
                 $this->finish($request, 'done', $actorId, $notes, eventData: ['keys' => array_keys($keys)]);
 

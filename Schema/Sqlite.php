@@ -76,6 +76,7 @@ function version_3($pdo): void
         $pdo->exec('ALTER TABLE deploy_requests_v3 RENAME TO deploy_requests');
         $pdo->exec('ALTER TABLE deploy_events_v3 RENAME TO deploy_events');
         createAuditIndexes($pdo);
+        $pdo->exec('ALTER TABLE deploy_requests ADD COLUMN scrub_values BLOB NULL');
 
         if ($ownsTransaction) {
             $pdo->commit();

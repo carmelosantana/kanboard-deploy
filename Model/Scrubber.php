@@ -17,7 +17,7 @@ final class Scrubber
             $secrets[] = $key;
         }
         foreach ($knownValues as $value) {
-            if (is_string($value) && mb_strlen($value, 'UTF-8') > 5) {
+            if (self::isEnvSecret($value)) {
                 $secrets[] = $value;
             }
         }
@@ -26,6 +26,11 @@ final class Scrubber
         $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
 
         return implode('', array_slice($lines, -$tail));
+    }
+
+    public static function isEnvSecret(#[\SensitiveParameter] mixed $value): bool
+    {
+        return is_string($value) && mb_strlen($value, 'UTF-8') > 5;
     }
 
     private static function redact(

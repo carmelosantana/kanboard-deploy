@@ -100,6 +100,41 @@ final class RequestModel
         }
     }
 
+    /** Call under the target lock, before submitting an env change to the backend. */
+    public function preserveScrubValues(int $targetId, #[\SensitiveParameter] array $values): void
+    {
+        $values = array_filter($values, [Scrubber::class, 'isEnvSecret']);
+        if ($values === []) {
+            return;
+        }
+
+        $pdo = $this->container['db']->getConnection();
+        $runs = $this->write($pdo, 'SELECT id, scrub_values FROM '.self::TABLE
+            ." WHERE target_id = ? AND status IN ('queued', 'running') AND action IN ('deploy', 'redeploy')", [$targetId]);
+        foreach ($runs->fetchAll(PDO::FETCH_ASSOC) as $run) {
+            $id = (int) $run['id'];
+            $merged = array_values(array_unique([...$this->scrubValues($run), ...$values]));
+            $blob = $this->container['deploySealer']->seal($id, $merged);
+            $this->write($pdo, 'UPDATE '.self::TABLE.' SET scrub_values = ? WHERE id = ?', [
+                'scrub_values' => $blob, $id,
+            ]);
+        }
+    }
+
+    public function scrubValues(#[\SensitiveParameter] array $request): array
+    {
+        $blob = $request['scrub_values'];
+        if ($blob === null) {
+            return [];
+        }
+        $blob = is_resource($blob) ? stream_get_contents($blob) : $blob;
+        if (! is_string($blob)) {
+            throw new SealError('bad_seal');
+        }
+
+        return $this->container['deploySealer']->open((int) $request['id'], $blob);
+    }
+
     public function transition(
         int $id,
         string $to,
@@ -122,6 +157,7 @@ final class RequestModel
 
             if (!isset(self::TRANSITIONS[$to])) {
                 $set['sealed_values'] = null;
+                $set['scrub_values'] = null;
             }
             $values = ['status' => $to] + $set;
             $assignments = implode(', ', array_map(static fn (string $column): string => "$column = ?", array_keys($values)));
@@ -192,7 +228,7 @@ final class RequestModel
             foreach ($values as $column => $value) {
                 $type = match (true) {
                     $value === null => PDO::PARAM_NULL,
-                    $column === 'sealed_values' => PDO::PARAM_LOB,
+                    in_array($column, ['sealed_values', 'scrub_values'], true) => PDO::PARAM_LOB,
                     is_int($value) => PDO::PARAM_INT,
                     default => PDO::PARAM_STR,
                 };

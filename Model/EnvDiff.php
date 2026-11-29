@@ -104,12 +104,16 @@ final class EnvDiff
     }
 
     /** @return list<string> */
-    public static function values(#[\SensitiveParameter] string $current): array
+    public static function values(#[\SensitiveParameter] string $current, ?array $keys = null): array
     {
         // Shadowed assignments can still occur in logs.
         [, , , $assignments] = self::scan($current);
         $values = [];
-        foreach ($assignments as $value) {
+        $selected = $keys === null ? null : array_fill_keys($keys, true);
+        foreach ($assignments as [$key, $value]) {
+            if ($selected !== null && ! isset($selected[$key])) {
+                continue;
+            }
             $values[] = $value;
             if (strlen($value) >= 2 && ($value[0] === '"' || $value[0] === "'") && $value[0] === $value[-1]) {
                 $inner = substr($value, 1, -1);
@@ -136,7 +140,7 @@ final class EnvDiff
             if (preg_match('/\A[ \t]*(?:export )?('.self::KEY.')=([^\r\n]*)/', $line, $match)) {
                 $values[$match[1]] = $match[2];
                 $positions[$match[1]][] = $position;
-                $assignments[] = $match[2];
+                $assignments[] = [$match[1], $match[2]];
             }
         }
 

@@ -259,7 +259,7 @@ final class DeployProcedureModel
     private function refreshLog(int $userId, int $requestId, int $targetId, int $tail): string
     {
         $outcome = $this->container['deployTargets']->withLock($targetId, function (?array $target) use ($userId, $requestId, $tail): string|Closure|BackendException|ResponseException {
-            $request = $this->readRequest($userId, $requestId);
+            $request = $this->readRequest($userId, $requestId, withScrubValues: true);
             $now = ($this->container['deployClock'])();
             if (!$this->canReadLive($request, $now)) {
                 return $request['log_tail'] ?? '';
@@ -281,11 +281,14 @@ final class DeployProcedureModel
                 }
 
                 $fetchLines = max($tail, Scrubber::STORED_LINES);
-                $log = $this->call(fn (): string => $this->backendRead($connection, 'deploy:live', static function (
+                $log = $this->call(fn (): string => $this->backendRead($connection, 'deploy:live', function (
                     BackendInterface $backend,
                     #[\SensitiveParameter] string $key,
                 ) use ($target, $request, $fetchLines): string {
-                    $values = EnvDiff::values($backend->env($target));
+                    $values = [
+                        ...EnvDiff::values($backend->env($target)),
+                        ...$this->container['deployRequests']->scrubValues($request),
+                    ];
 
                     return Scrubber::scrub($backend->log($request['remote_deployment_id'], $fetchLines), $key, $values, $fetchLines);
                 }));
@@ -325,10 +328,14 @@ final class DeployProcedureModel
         return implode('', array_slice($lines, -$tail));
     }
 
-    private function readRequest(int $userId, int $requestId): array
+    private function readRequest(int $userId, int $requestId, bool $withScrubValues = false): array
     {
+        $fields = [...self::SUMMARY_FIELDS, 'project_id', 'log_tail', 'refreshed_at', 'expires_at', 'started_at'];
+        if ($withScrubValues) {
+            $fields[] = 'scrub_values';
+        }
         $request = $this->container['db']->table('deploy_requests')
-            ->columns(...[...self::SUMMARY_FIELDS, 'project_id', 'log_tail', 'refreshed_at', 'expires_at', 'started_at'])
+            ->columns(...$fields)
             ->eq('id', $requestId)->findOne();
         if ($request === null) {
             $this->problem(self::NOT_PERMITTED, 'project');

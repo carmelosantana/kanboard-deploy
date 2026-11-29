@@ -222,6 +222,43 @@ final class ProcedureTest extends Base
         ], array_column($this->transport->requests, 1));
     }
 
+    public function testLiveAndFinalLogsScrubReplacedAndUnsetValues(): void
+    {
+        $id = $this->queued();
+        $requests = $this->container['deployRequests'];
+        $requests->transition($id, 'running', null, ['remote_deployment_id' => 'run-1']);
+        $run = ['deploymentId' => 'run-1', 'title' => 'deploy', 'status' => 'running', 'createdAt' => '2025-11-24T16:00:00Z'];
+        $this->transport->replies['/api/deployment.all'] = [$run];
+        $this->transport->replies['/api/application.one'] = ['env' => 'TOKEN='.self::OLD."\nSHORT=short"];
+        $this->transport->replies['/api/deployment.readLogs'] = self::OLD.' '.self::NEW." short\n";
+
+        $this->login('member');
+        $args = ['task_id' => $this->task, 'target_id' => $this->target];
+        $this->assertSame('done', $this->call('deployEnvChange', $args + ['set' => ['TOKEN' => self::NEW], 'unset' => []])['status']);
+        $this->transport->replies['/api/application.one'] = ['env' => 'TOKEN='.self::NEW."\nSHORT=short"];
+        $this->assertSame('done', $this->call('deployEnvChange', $args + ['set' => [], 'unset' => ['TOKEN', 'SHORT']])['status']);
+        $this->transport->replies['/api/application.one'] = ['env' => ''];
+
+        $args = ['request_id' => $id];
+        $summary = $this->call('deployRequestGet', $args);
+        $this->assertArrayNotHasKey('scrub_values', $summary);
+        $this->assertNoSecrets($summary);
+        $this->now += 15;
+        $live = $this->call('deployLogRead', $args);
+        $this->assertNoSecrets($live);
+        $this->assertSame("[redacted] [redacted] short\n", $live);
+        $this->assertNotNull($requests->getById($id)['scrub_values']);
+
+        $this->transport->replies['/api/deployment.all'] = [array_replace($run, ['status' => 'done'])];
+        $this->assertSame('done', (new \Kanboard\Plugin\Deploy\Service\Follower($this->container))
+            ->run($this->now + 60, 'test')['status']);
+        $final = $requests->getById($id);
+        $this->assertSame('done', $final['status']);
+        $this->assertNoSecrets($final['log_tail']);
+        $this->assertSame("[redacted] [redacted] short\n", $final['log_tail']);
+        $this->assertNull($final['scrub_values']);
+    }
+
     public function testStrictArgumentsAndErrorMapping(): void
     {
         $this->login('member');

@@ -52,7 +52,7 @@ final class ApprovalService
             if ($request === null) {
                 throw new DomainException('wrong_state', self::CONFLICT);
             }
-            unset($request['sealed_values']);
+            unset($request['sealed_values'], $request['scrub_values']);
             $denial = $this->access->canApprove($approverId, $request);
             if ($denial !== null) {
                 throw new DomainException($denial, self::NOT_PERMITTED);

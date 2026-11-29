@@ -124,13 +124,14 @@ final class SchemaTest extends Base
             'id', 'task_id', 'project_id', 'target_id', 'action', 'requested_by', 'via', 'status',
             'title_token', 'remote_deployment_id', 'env_keys', 'env_base_hash', 'sealed_values',
             'approved_by', 'approved_at', 'expires_at', 'created_at', 'started_at', 'finished_at',
-            'error_code', 'log_tail', 'refreshed_at',
+            'error_code', 'log_tail', 'refreshed_at', 'scrub_values',
         ], array_keys($requests));
         $this->assertSame(match (DB_DRIVER) {
             'mysql' => 'MEDIUMBLOB',
             'postgres' => 'BYTEA',
             default => 'BLOB',
         }, $requests['sealed_values']);
+        $this->assertSame($requests['sealed_values'], $requests['scrub_values']);
         $this->assertSame(DB_DRIVER === 'mysql' ? 'MEDIUMTEXT' : 'TEXT', $requests['log_tail']);
 
         $events = $this->columns('deploy_events');

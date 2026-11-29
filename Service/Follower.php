@@ -121,7 +121,7 @@ final class Follower
     }
 
     /** Follow one request under the caller's target lock, without moving the job cursor. */
-    public function follow(array $request, ?array $target, int $deadline): Closure|false|null
+    public function follow(#[\SensitiveParameter] array $request, ?array $target, int $deadline): Closure|false|null
     {
         $connections = [];
 
@@ -129,7 +129,7 @@ final class Follower
     }
 
     private function followRequest(
-        array $request,
+        #[\SensitiveParameter] array $request,
         ?array $target,
         int $deadline,
         #[\SensitiveParameter] array &$connections,
@@ -179,7 +179,7 @@ final class Follower
                     $commentId = '[redacted]';
                     if ($now < $deadline) {
                         try {
-                            $envValues = EnvDiff::values($backend->env($target));
+                            $envValues = [...EnvDiff::values($backend->env($target)), ...$requests->scrubValues($request)];
                             $commentId = Scrubber::scrub($request['remote_deployment_id'], $key->getValue(), $envValues);
                         } catch (Throwable $e) {
                             $this->container['logger']->warning(get_class($e));
@@ -198,7 +198,7 @@ final class Follower
             if ($clock() >= $deadline) {
                 return false;
             }
-            $envValues = EnvDiff::values($backend->env($target));
+            $envValues = [...EnvDiff::values($backend->env($target)), ...$requests->scrubValues($request)];
             if ($clock() >= $deadline) {
                 return false;
             }
@@ -283,7 +283,7 @@ final class Follower
     }
 
     private function finish(
-        array $request,
+        #[\SensitiveParameter] array $request,
         string $status,
         array $fields = [],
         array $eventData = [],

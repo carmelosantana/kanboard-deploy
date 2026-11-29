@@ -99,7 +99,9 @@ function version_3($pdo): void
         AND COLUMN_NAME IN ('task_id', 'project_id') AND REFERENCED_TABLE_NAME IS NOT NULL")
         ->fetchAll(\PDO::FETCH_COLUMN);
 
+    $changes = ['ADD COLUMN scrub_values MEDIUMBLOB NULL'];
     foreach ($constraints as $name) {
-        $pdo->exec('ALTER TABLE deploy_requests DROP FOREIGN KEY `'.str_replace('`', '``', $name).'`');
+        $changes[] = 'DROP FOREIGN KEY `'.str_replace('`', '``', $name).'`';
     }
+    $pdo->exec('ALTER TABLE deploy_requests '.implode(', ', $changes));
 }
