@@ -17,6 +17,15 @@ final class Access
         return ($user['role'] ?? null) === Role::APP_ADMIN;
     }
 
+    public function canManageTargets(int $userId, int $projectId): ?string
+    {
+        return match ($this->projectRole($userId, $projectId)) {
+            Role::PROJECT_MANAGER => null,
+            '' => 'project',
+            default => 'role',
+        };
+    }
+
     public function canRequest(int $userId, int $taskId, int $targetId): ?string
     {
         $task = $this->container['taskFinderModel']->getById($taskId);

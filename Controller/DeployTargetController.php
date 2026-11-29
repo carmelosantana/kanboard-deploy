@@ -5,7 +5,6 @@ namespace Kanboard\Plugin\Deploy\Controller;
 use DomainException;
 use InvalidArgumentException;
 use Kanboard\Core\Controller\AccessForbiddenException;
-use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Backend\BackendException;
 use Kanboard\Plugin\Deploy\Model\Access;
 use Kanboard\Plugin\Deploy\Model\ConnectionChecker;
@@ -13,49 +12,36 @@ use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
 
 final class DeployTargetController extends BaseDeployController
 {
-    private const ADD_REASON_MESSAGES = [
-        'connection_not_shared' => 'That connection is not shared with this project.',
-        'service_not_found' => 'That service is no longer available on this connection.',
-        'target_exists' => 'This service is already a target in this project.',
-        'insert_failed' => 'The target could not be added. Try again.',
-    ];
-
     public function index(): void
     {
         $projectId = $this->requireProjectManager();
-        $project = $this->getProject();
-        $checker = new ConnectionChecker($this->container);
-        $connections = [];
-        $services = [];
-        foreach ($this->deployConnections->forProject($projectId) as $connection) {
-            $id = (int) $connection['id'];
-            try {
-                $check = $checker->check($id, true);
-            } catch (InvalidArgumentException) {
-                // The connection was removed after the share lookup.
-                continue;
-            }
-            $entries = $check['tree']?->entries ?? [];
-            $connections[] = ['id' => $id, 'name' => $connection['name'], 'status' => $check['status'], 'entries' => $entries];
-            foreach ($entries as $entry) {
-                $services[$id][$entry['service_kind']][$entry['service_id']][$entry['environment_id']] = $entry;
-            }
+        $this->renderTargets($projectId, $this->deployConnections->forProject($projectId));
+    }
+
+    public function services(): void
+    {
+        $projectId = $this->requirePost();
+        $connectionId = $this->request->getIntegerParam('connection_id');
+        $connections = array_column($this->deployConnections->forProject($projectId), null, 'id');
+        if (!isset($connections[$connectionId])) {
+            $this->notFound();
+            return;
         }
 
-        $targets = $this->deployTargets->forProject($projectId);
-        foreach ($targets as &$target) {
-            $entry = $services[$target['connection_id']][$target['service_kind']][$target['service_id']][$target['environment_id']] ?? null;
-            $target['service_name'] = $entry['service_name'] ?? t('Unavailable');
-            $target['environment_name'] = $entry['environment_name'] ?? t('Unavailable');
+        $tree = null;
+        try {
+            $tree = (new ConnectionChecker($this->container))->tree($connectionId);
+            if ($tree === null) {
+                $this->notFound();
+                return;
+            }
+        } catch (KeyUnavailable) {
+            $this->flash->failure($this->reasonMessage(0, 'key_unavailable'));
+        } catch (BackendException $e) {
+            $this->flash->failure($this->reasonMessage(0, $e->reason()));
         }
 
-        $this->response->html($this->helper->layout->project('Deploy:project/targets', [
-            'title' => t('Deploy'),
-            'project' => $project,
-            'connections' => $connections,
-            'targets' => $targets,
-            'canProtect' => $this->isAdmin(),
-        ]));
+        $this->renderTargets($projectId, $connections, $connectionId, $tree?->entries ?? []);
     }
 
     public function add(): void
@@ -79,8 +65,7 @@ final class DeployTargetController extends BaseDeployController
         } catch (InvalidArgumentException) {
             $this->flash->failure($this->reasonMessage(-32602, null));
         } catch (DomainException $e) {
-            $reason = $e->getMessage();
-            $this->flash->failure(self::ADD_REASON_MESSAGES[$reason] ?? $this->reasonMessage(0, $reason));
+            $this->flash->failure($this->reasonMessage(0, $e->getMessage()));
         } catch (KeyUnavailable) {
             $this->flash->failure($this->reasonMessage(0, 'key_unavailable'));
         } catch (BackendException $e) {
@@ -133,11 +118,43 @@ final class DeployTargetController extends BaseDeployController
         $this->redirectToTargets($projectId);
     }
 
+    private function renderTargets(int $projectId, array $connections, ?int $loadedConnectionId = null, array $entries = []): void
+    {
+        $services = [];
+        foreach ($entries as $entry) {
+            $services[$entry['service_kind']][$entry['service_id']][$entry['environment_id']] = $entry;
+        }
+
+        $targets = $this->deployTargets->forProject($projectId);
+        foreach ($targets as &$target) {
+            $entry = (int) $target['connection_id'] === $loadedConnectionId
+                ? ($services[$target['service_kind']][$target['service_id']][$target['environment_id']] ?? null)
+                : null;
+            $target['service_name'] = $entry['service_name'] ?? t('Unavailable');
+            $target['environment_name'] = $entry['environment_name'] ?? ($target['environment_id'] === '' ? '' : t('Unavailable'));
+        }
+
+        $this->response->html($this->helper->layout->project('Deploy:project/targets', [
+            'title' => t('Deploy'),
+            'project' => $this->getProject(),
+            'connections' => $connections,
+            'loadedConnectionId' => $loadedConnectionId,
+            'entries' => $entries,
+            'targets' => $targets,
+            'canProtect' => $this->isAdmin(),
+            'connectionStatusMessage' => fn (?string $status): string => match ($status) {
+                null => t('Unchecked'),
+                'ok' => '',
+                default => $this->reasonMessage(0, $status),
+            },
+        ]));
+    }
+
     private function requireProjectManager(): int
     {
         $projectId = $this->request->getIntegerParam('project_id');
         $actorId = (int) $this->userSession->getId();
-        if (!$this->isAdmin() && $this->projectUserRoleModel->getUserRole($projectId, $actorId) !== Role::PROJECT_MANAGER) {
+        if ((new Access($this->container))->canManageTargets($actorId, $projectId) !== null) {
             throw new AccessForbiddenException();
         }
 
@@ -164,11 +181,16 @@ final class DeployTargetController extends BaseDeployController
     {
         $id = $this->request->getIntegerParam('target_id');
         if ($this->deployTargets->getForProject($projectId, $id) === null) {
-            $this->response->html($this->helper->layout->app('app/notfound', ['title' => t('Page not found')]), 404);
+            $this->notFound();
             return null;
         }
 
         return $id;
+    }
+
+    private function notFound(): void
+    {
+        $this->response->html($this->helper->layout->app('app/notfound', ['title' => t('Page not found')]), 404);
     }
 
     private function redirectToTargets(int $projectId): void

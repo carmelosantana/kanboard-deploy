@@ -56,17 +56,27 @@
     <?php foreach ($connections as $connection): ?>
         <article class="deploy-connection-picker">
             <h4><?= $this->text->e($connection['name']) ?></h4>
-            <p><?= $this->text->e($connection['status']) ?></p>
-            <?php if ($connection['entries'] !== []): ?>
+            <?php
+                $connectionId = (int) $connection['id'];
+                $status = $connectionStatusMessage($connection['last_check_status']);
+            ?>
+            <?php if ($status !== ''): ?>
+                <p><?= $this->text->e($status) ?></p>
+            <?php endif ?>
+            <form method="post" action="<?= $this->url->href('DeployTargetController', 'services', $route + ['connection_id' => $connectionId]) ?>">
+                <?= $this->form->csrf() ?>
+                <button class="btn" type="submit"><?= t('Load services') ?></button>
+            </form>
+            <?php if ($loadedConnectionId === $connectionId && $entries !== []): ?>
                 <form method="post" action="<?= $this->url->href('DeployTargetController', 'add', $route) ?>">
                     <?= $this->form->csrf() ?>
-                    <input type="hidden" name="connection_id" value="<?= $connection['id'] ?>">
+                    <input type="hidden" name="connection_id" value="<?= $connectionId ?>">
                     <p>
                         <label>
                             <?= t('Service') ?>
                             <select name="selection" required>
                                 <option value=""><?= t('Select a service') ?></option>
-                                <?php foreach ($connection['entries'] as $entry): ?>
+                                <?php foreach ($entries as $entry): ?>
                                     <?php $selection = json_encode([$entry['service_kind'], $entry['service_id'], $entry['environment_id']], JSON_HEX_AMP); ?>
                                     <option value="<?= $this->text->e($selection) ?>">
                                         <?= $this->text->e($entry['project_name']) ?> /

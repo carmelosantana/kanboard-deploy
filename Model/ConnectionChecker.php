@@ -67,6 +67,23 @@ final class ConnectionChecker
         return $outcome;
     }
 
+    public function tree(int $id): ?Tree
+    {
+        $connection = $this->container['deployConnections']->getById($id);
+        if ($connection === null) {
+            return null;
+        }
+
+        $key = $this->container['deployKeySource']->key($connection['vault_ref'], 'deploy:target');
+        try {
+            $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
+
+            return self::redactTree($backend->tree(), $key);
+        } catch (InvalidArgumentException) {
+            throw new BackendException('bad_response');
+        }
+    }
+
     private static function redactTree(Tree $tree, #[\SensitiveParameter] string $key): Tree
     {
         $entries = $tree->entries;

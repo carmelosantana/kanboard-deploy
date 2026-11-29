@@ -95,6 +95,7 @@ class Plugin extends Base
             'DeployTargetController' => [
                 'index' => 'deploy/project/:project_id/targets',
                 'add' => 'deploy/project/:project_id/targets/add',
+                'services' => 'deploy/project/:project_id/targets/services/:connection_id',
                 'remove' => 'deploy/project/:project_id/targets/:target_id/remove',
                 'protect' => 'deploy/project/:project_id/targets/:target_id/protect',
             ],

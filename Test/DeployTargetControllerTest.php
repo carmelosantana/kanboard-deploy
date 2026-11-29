@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Deploy\Test;
 
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
+use Kanboard\Plugin\Deploy\Model\Access;
 
 require_once __DIR__.'/DeployHarness.php';
 require_once __DIR__.'/DeployPageTestCase.php';
@@ -23,46 +24,120 @@ final class DeployTargetControllerTest extends DeployPageTestCase
         $this->connection = $this->connection('Shared <Dokploy>', $this->projectId());
     }
 
-    public function testIndexListsTargetsAndOffersOnlyHealthySharedTrees(): void
+    public function testIndexUsesOnlyStoredTargetsAndConnectionStatuses(): void
     {
         $id = $this->target();
         $this->container['deployTargets']->setProtected($id, true, $this->adminId());
-        $this->connection('Old server', $this->projectId(), '/old');
+        $old = $this->connection('Old server', $this->projectId(), '/old');
+        $owner = $this->connection('Owner key', $this->projectId(), '/owner');
         $this->connection('Unshared connection', $this->otherProjectId(), '/private');
-
-        $projects = json_decode(file_get_contents(__DIR__.'/fixtures/dokploy/project.all.json'), true);
-        $projects[0]['environments'][0]['name'] = 'Production <east>';
-        $projects[0]['environments'][0]['applications'][0]['name'] = 'Whoami <web> test-key-0123456789abcdef';
-        $this->transport->replies['/api/project.all'] = $projects;
-        $this->transport->replies['/old/api/settings.getDokployVersion'] = '0.29.9';
+        $this->saveCheckStatus($this->connection, 'ok');
+        $this->saveCheckStatus($old, 'version_too_old');
+        $this->saveCheckStatus($owner, 'warn_owner_key');
+        $before = $this->container['deployConnections']->forProject($this->projectId());
+        $this->transport->requests = [];
 
         [$status, $body] = $this->page();
         $this->assertSame(200, $status);
+        $this->assertSame([], $this->transport->requests);
+        $this->assertSame($before, $this->container['deployConnections']->forProject($this->projectId()));
         $document = new \DOMDocument();
         $document->loadHTML($body, LIBXML_NOERROR | LIBXML_NOWARNING);
         $xpath = new \DOMXPath($document);
         $row = $xpath->query('//tr[td[contains(., "Site <primary>")]]')->item(0);
         $this->assertNotNull($row);
-        foreach (['Site <primary>', 'application', 'Whoami <web> [redacted]', 'Production <east>', 'Protected'] as $text) {
+        foreach (['Site <primary>', 'application', 'Protected'] as $text) {
             $this->assertStringContainsString($text, $row->textContent);
         }
-        $this->assertStringNotContainsString('<web>', $body);
         $this->assertStringContainsString('Shared &lt;Dokploy&gt;', $body);
-        $this->assertStringContainsString('Old server', $body);
-        $this->assertStringContainsString('version_too_old', $body);
+        $this->assertStringContainsString('Dokploy is older than 0.30.0.', $body);
+        $this->assertStringContainsString('The key belongs to a Dokploy owner or admin. Use a member key.', $body);
+        $this->assertStringNotContainsString('version_too_old', $body);
         $this->assertStringNotContainsString('Unshared connection', $body);
         $this->assertStringNotContainsString($this->path($id.'/protect'), $body);
-        $form = $xpath->query('//form[@action="'.$this->path('add').'"]')->item(0);
-        $this->assertNotNull($form);
-        $this->assertSame(1, $xpath->query('//form[@action="'.$this->path('add').'"]')->length);
-        $this->assertStringContainsString('Workers', $form->textContent);
-        $this->assertContains(['GET', '/api/settings.getDokployVersion', []], $this->transport->requests);
-        $this->assertContains(['GET', '/old/api/settings.getDokployVersion', []], $this->transport->requests);
+        $this->assertStringNotContainsString($this->path('add'), $body);
+        $load = $xpath->query('//form[@method="post" and @action="'.$this->path('services/'.$this->connection).'"]')->item(0);
+        $this->assertNotNull($load);
+        $this->assertStringContainsString('Load services', $load->textContent);
+        $this->assertSame(1, $xpath->query('.//input[@name="csrf_token"]', $load)->length);
+        $this->assertSame(0, $xpath->query('../p', $load)->length);
+    }
+
+    public function testServicesLoadsOnlyTheSelectedTreeWithoutChangingCheckStatus(): void
+    {
+        $this->target();
+        $other = $this->connection('Other shared connection', $this->projectId(), '/other');
+        $this->saveCheckStatus($this->connection, 'ok');
+        $this->saveCheckStatus($other, 'version_too_old');
+        $before = $this->container['deployConnections']->forProject($this->projectId());
+        $this->transport->requests = [];
+        $projects = json_decode(file_get_contents(__DIR__.'/fixtures/dokploy/project.all.json'), true);
+        $projects[0]['environments'][0]['name'] = 'Production <east>';
+        $projects[0]['environments'][0]['applications'][0]['name'] = 'Whoami <web> test-key-0123456789abcdef';
+        $this->transport->replies['/api/project.all'] = $projects;
+        $this->container['deployKeySource'] = $keySource = new class {
+            public array $reads = [];
+
+            public function key(string $ref, string $jobRef): string
+            {
+                $this->reads[] = [$ref, $jobRef];
+                return 'test-key-0123456789abcdef';
+            }
+        };
+
+        [$status, $body] = $this->page('services/'.$this->connection, []);
+        $this->assertSame(200, $status);
+        $this->assertSame([['GET', '/api/project.all', []]], $this->transport->requests);
+        $this->assertSame([['vault://42/api-key', 'deploy:target']], $keySource->reads);
+        $this->assertSame($before, $this->container['deployConnections']->forProject($this->projectId()));
+        $this->assertStringContainsString('Whoami &lt;web&gt; [redacted]', $body);
+        $this->assertStringContainsString('Production &lt;east&gt;', $body);
+        $this->assertStringNotContainsString('<web>', $body);
+        $this->assertSame(1, substr_count($body, 'action="'.$this->path('add').'"'));
+        $this->assertStringContainsString('Workers', $body);
+    }
+
+    public function testServicesFlashesBackendFailureWithoutChangingCheckStatus(): void
+    {
+        $this->saveCheckStatus($this->connection, 'ok');
+        $before = $this->container['deployConnections']->getById($this->connection);
+        $this->transport->replies['/api/project.all'] = 'invalid response';
+
+        [$status, $body] = $this->page('services/'.$this->connection, []);
+        $this->assertSame(200, $status);
+        $this->assertStringContainsString('Dokploy didn&#039;t respond as expected (bad_response).', $body);
+        $this->assertStringNotContainsString($this->path('add'), $body);
+        $this->assertSame($before, $this->container['deployConnections']->getById($this->connection));
+    }
+
+    public function testServicesRejectsConnectionsSharedWithAnotherProject(): void
+    {
+        $unshared = $this->connection('Other project connection', $this->otherProjectId());
+        $this->assertSame(404, $this->page('services/'.$unshared, [])[0]);
+        $this->assertSame([], $this->transport->requests);
+    }
+
+    public function testGroupRolesControlAccessToTargets(): void
+    {
+        foreach (['manager' => Role::PROJECT_MANAGER, 'member' => Role::PROJECT_MEMBER] as $name => $role) {
+            $id = (int) $this->container['userModel']->getByUsername($name)['id'];
+            $group = $this->container['groupModel']->create($name);
+            $this->assertTrue($this->container['projectUserRoleModel']->removeUser($this->projectId(), $id));
+            $this->assertTrue($this->container['groupMemberModel']->addUser($group, $id));
+            $this->assertTrue($this->container['projectGroupRoleModel']->addGroup($this->projectId(), $group, $role));
+        }
+
+        $access = new Access($this->container);
+        $this->assertSame('project', $access->canManageTargets(
+            (int) $this->container['userModel']->getByUsername('outsider')['id'], $this->projectId(),
+        ));
+        $this->assertSame(200, $this->page('', null, 'manager')[0]);
+        $this->assertSame(403, $this->page('', null, 'member')[0]);
     }
 
     public function testManagerCanAddUsingTheRenderedPicker(): void
     {
-        [$status, $body] = $this->page();
+        [$status, $body] = $this->page('services/'.$this->connection, []);
         $this->assertSame(200, $status);
         $document = new \DOMDocument();
         $document->loadHTML($body, LIBXML_NOERROR | LIBXML_NOWARNING);
@@ -123,10 +198,10 @@ final class DeployTargetControllerTest extends DeployPageTestCase
 
     public static function addErrors(): iterable
     {
-        yield 'unshared' => ['connection_not_shared', 'That connection is not shared with this project.'];
-        yield 'missing service' => ['service_not_found', 'That service is no longer available on this connection.'];
-        yield 'duplicate' => ['target_exists', 'This service is already a target in this project.'];
-        yield 'insert error' => ['insert_failed', 'The target could not be added. Try again.'];
+        yield 'unshared' => ['connection_not_shared', 'That connection isn&#039;t shared with this project.'];
+        yield 'missing service' => ['service_not_found', 'That service wasn&#039;t found in Dokploy.'];
+        yield 'duplicate' => ['target_exists', 'That service is already a target in this project.'];
+        yield 'insert error' => ['insert_failed', 'The target couldn&#039;t be saved. Try again.'];
         yield 'invalid form' => ['invalid_params', 'Check the form and try again.'];
     }
 
@@ -200,6 +275,7 @@ final class DeployTargetControllerTest extends DeployPageTestCase
         $suffix = match ($action) {
             'index' => '',
             'add' => 'add',
+            'services' => 'services/'.$this->connection,
             default => $id.'/'.$action,
         };
         $this->assertSame(403, $this->page($suffix, $post, $role)[0]);
@@ -213,7 +289,7 @@ final class DeployTargetControllerTest extends DeployPageTestCase
     public static function deniedActions(): iterable
     {
         foreach (['viewer', 'member'] as $role) {
-            foreach (['index', 'add', 'remove', 'protect'] as $action) {
+            foreach (['index', 'add', 'remove', 'protect', 'services'] as $action) {
                 yield "$role $action" => [$role, $action];
             }
         }
@@ -229,7 +305,11 @@ final class DeployTargetControllerTest extends DeployPageTestCase
             ? ['selection' => '["compose","compose-1","env-1"]', 'label' => 'Workers'] + $this->form()
             : ['protected' => '1'];
         $post = $method === 'GET' ? null : $fields + ['csrf_token' => $method === 'missing token' ? null : 'wrong'];
-        $suffix = $action === 'add' ? 'add' : $id.'/'.$action;
+        $suffix = match ($action) {
+            'add' => 'add',
+            'services' => 'services/'.$this->connection,
+            default => $id.'/'.$action,
+        };
 
         $this->assertSame(403, $this->page($suffix, $post, 'admin')[0]);
         $this->assertSame($before, $this->targets());
@@ -238,11 +318,19 @@ final class DeployTargetControllerTest extends DeployPageTestCase
 
     public static function invalidWrites(): iterable
     {
-        foreach (['add', 'remove', 'protect'] as $action) {
+        foreach (['add', 'remove', 'protect', 'services'] as $action) {
             foreach (['GET', 'missing token', 'wrong token'] as $method) {
                 yield "$action $method" => [$action, $method];
             }
         }
+    }
+
+    private function saveCheckStatus(int $id, string $status): void
+    {
+        $this->container['db']->table('deploy_connections')->eq('id', $id)->update([
+            'last_check_status' => $status,
+            'last_check_at' => 1763999999,
+        ]);
     }
 
     private function adminId(): int
