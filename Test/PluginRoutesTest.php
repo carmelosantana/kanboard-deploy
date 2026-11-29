@@ -2,13 +2,61 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
+use Kanboard\Core\Security\AccessMap;
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Controller\BaseDeployController;
 use Kanboard\Plugin\Deploy\Model\DeployProcedureModel;
+use PhpToken;
 use ReflectionClass;
+use ReflectionProperty;
 
 final class PluginRoutesTest extends DeployPageTestCase
 {
+    public function testDeployControllerNamesHaveDeployPrefix(): void
+    {
+        $accessMaps = ['applicationAccessMap', 'projectAccessMap'];
+        foreach ($accessMaps as $service) {
+            // Start with empty maps to isolate Deploy's registrations from core rules.
+            $this->container[$service] = new AccessMap();
+        }
+        $this->bootPage();
+
+        $routes = (new ReflectionProperty($this->container['route'], 'urls'))->getValue($this->container['route']);
+        foreach (array_keys($routes['Deploy']) as $controller) {
+            $this->assertStringStartsWith('Deploy', $controller, 'Deploy route controller');
+        }
+
+        $rules = new ReflectionProperty(AccessMap::class, 'map');
+        foreach ($accessMaps as $service) {
+            foreach (array_keys($rules->getValue($this->container[$service])) as $controller) {
+                // Kanboard lowercases controller names in the access maps.
+                $this->assertStringStartsWith('deploy', $controller, $service);
+            }
+        }
+
+        foreach (glob(__DIR__.'/../Controller/*.php') as $file) {
+            if (basename($file) === 'BaseDeployController.php') {
+                continue;
+            }
+
+            $tokens = array_values(array_filter(
+                PhpToken::tokenize(file_get_contents($file), TOKEN_PARSE),
+                static fn (PhpToken $token): bool => ! $token->isIgnorable(),
+            ));
+            $classes = [];
+            foreach ($tokens as $index => $token) {
+                $name = $tokens[$index + 1] ?? null;
+                if ($token->is(T_CLASS) && $name?->is(T_STRING)) {
+                    $classes[] = $name->text;
+                }
+            }
+            $this->assertNotEmpty($classes, basename($file).' must declare a class');
+            foreach ($classes as $class) {
+                $this->assertStringStartsWith('Deploy', $class, basename($file));
+            }
+        }
+    }
+
     /** @dataProvider routes */
     public function testRoutesAndAccessMaps(string $path, string $controller, string $action, string $appRole, ?string $projectRole = null): void
     {
