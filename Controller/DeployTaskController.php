@@ -41,6 +41,94 @@ final class DeployTaskController extends BaseDeployController
         );
     }
 
+    public function env(): void
+    {
+        $post = $this->request->isPost();
+        if ($post) {
+            $this->checkCSRFForm();
+        } elseif ($this->request->getMethod() !== 'GET') {
+            throw new AccessForbiddenException();
+        }
+
+        $task = $this->getTask();
+        $taskId = (int) $task['id'];
+        $targetId = $this->request->getIntegerParam('target_id');
+        $access = new Access($this->container);
+        if ($access->canRequest((int) $this->userSession->getId(), $taskId, $targetId) !== null) {
+            throw new AccessForbiddenException();
+        }
+        $target = $this->deployTargets->getForProject((int) $task['project_id'], $targetId);
+        if ($target === null) {
+            throw new AccessForbiddenException();
+        }
+
+        $procedure = new DeployProcedureModel($this->container);
+        $names = $unset = [];
+        $error = null;
+        if ($post) {
+            $names = $this->request->getRawValue('set_name') ?? [];
+            $unset = $this->request->getRawValue('unset') ?? [];
+            try {
+                $set = $this->envSet($names, $this->request->getRawValue('set_value') ?? []);
+                $this->flashWriteResult($taskId, $procedure->env($taskId, $targetId, $set, $unset));
+            } catch (ResponseException $exception) {
+                $error = $exception;
+            }
+
+            if ($error?->getCode() !== -32602) {
+                if ($error !== null) {
+                    $this->flashProcedureError($error);
+                }
+                $this->redirectToTask($taskId);
+                return;
+            }
+        }
+
+        $keys = [];
+        try {
+            $keys = $procedure->envKeys($targetId);
+        } catch (ResponseException $exception) {
+            $error ??= $exception;
+        }
+        if ($error !== null) {
+            $this->flashProcedureError($error);
+        }
+
+        $names = array_values(array_filter((array) $names, static fn (mixed $name): bool => is_string($name) && $name !== ''));
+        $this->response->html($this->helper->layout->app('Deploy:task/env', [
+            'title' => t('Change env'),
+            'taskId' => $taskId,
+            'targetId' => $targetId,
+            'targetLabel' => $target['label'],
+            'protected' => (bool) $target['protected'],
+            'keys' => $keys,
+            'setNames' => array_pad($names, 3, ''),
+            'unsetNames' => array_filter((array) $unset, 'is_string'),
+        ]));
+    }
+
+    private function envSet(mixed $names, #[\SensitiveParameter] mixed $values): ?array
+    {
+        if (!is_array($names) || !array_is_list($names) || !is_array($values)
+            || !array_is_list($values) || count($names) !== count($values)) {
+            return null;
+        }
+
+        $set = [];
+        foreach ($names as $index => $name) {
+            $value = $values[$index];
+            if ($name === '' && $value === '') {
+                continue;
+            }
+            if (!is_string($name) || array_key_exists($name, $set)) {
+                return null;
+            }
+            $set[$name] = $value;
+        }
+
+        return $set;
+    }
+
     public function cancel(): void
     {
         $this->changeRequest('cancel');
@@ -164,16 +252,25 @@ final class DeployTaskController extends BaseDeployController
     private function writeAndRedirect(int $taskId, Closure $write): void
     {
         try {
-            $result = $write(new DeployProcedureModel($this->container));
-            if ($result['status'] === 'pending_approval') {
-                $this->flash->setMessage('deploy_pending_'.$taskId, $result['request_id']);
-            } else {
-                $this->flash->success(t('Deploy request %s is %s.', $result['request_id'], $result['status']));
-            }
+            $this->flashWriteResult($taskId, $write(new DeployProcedureModel($this->container)));
         } catch (ResponseException $exception) {
             $this->flashProcedureError($exception);
         }
 
+        $this->redirectToTask($taskId);
+    }
+
+    private function flashWriteResult(int $taskId, array $result): void
+    {
+        if ($result['status'] === 'pending_approval') {
+            $this->flash->setMessage('deploy_pending_'.$taskId, $result['request_id']);
+        } else {
+            $this->flash->success(t('Deploy request %s is %s.', $result['request_id'], $result['status']));
+        }
+    }
+
+    private function redirectToTask(int $taskId): void
+    {
         $this->response->redirect($this->helper->url->to('TaskViewController', 'show', ['task_id' => $taskId], 'deploy'));
     }
 }

@@ -4,8 +4,11 @@ namespace Kanboard\Plugin\Deploy\Test;
 
 use DOMDocument;
 use DOMXPath;
+use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\EnvDiff;
+use Kanboard\Plugin\Deploy\Model\SealKeyFile;
+use Kanboard\Plugin\Deploy\Model\Sealer;
 
 require_once __DIR__.'/DeployHarness.php';
 require_once __DIR__.'/DeployPageTestCase.php';
@@ -247,6 +250,121 @@ final class DeployTaskControllerTest extends DeployPageTestCase
         $this->assertSame(0, $this->xpath($body)->query('//section[@id="deploy"]//*[contains(@class, "alert-success")]')->length);
     }
 
+    public function testEnvFormListsOnlyCurrentNamesAndWorksWithoutJavascript(): void
+    {
+        $target = $this->target('Site <primary>', 'app-1');
+        $this->transport->replies['/api/application.one'] = ['env' => 'LEGACY='.self::OLD_VALUE."\nTOKEN=".self::OLD_VALUE];
+        $path = $this->envPath($target);
+
+        [$status, $body] = $this->page($path.'?'.http_build_query($this->envPost()));
+        $this->assertSame(200, $status);
+        $this->assertStringContainsString('Site &lt;primary&gt;', $body);
+        $xpath = $this->xpath($body);
+        $form = $xpath->query('//form[@method="post" and @action="'.$path.'"]')->item(0);
+        $this->assertNotNull($form);
+        $this->assertSame(1, $xpath->query('.//input[@name="csrf_token"]', $form)->length);
+        foreach (['LEGACY', 'TOKEN'] as $name) {
+            $this->assertSame(1, $xpath->query('.//label[.//input[@type="checkbox" and @name="unset[]" and @value="'.$name.'" and not(@checked)]]', $form)->length);
+        }
+        $this->assertSame(3, $xpath->query('.//*[@data-deploy-env-rows]//input[@type="text" and @name="set_name[]" and @value=""]', $form)->length);
+        $this->assertSame(3, $xpath->query('.//*[@data-deploy-env-rows]//input[@type="password" and @name="set_value[]" and @autocomplete="off" and not(@value)]', $form)->length);
+        $this->assertSame([], $this->requests());
+        $this->assertSame(['/api/application.one'], array_column($this->transport->requests, 1));
+    }
+
+    public function testEnvChangesWriteOnceOrWaitForApprovalWithoutRevealingValues(): void
+    {
+        $dir = sys_get_temp_dir().'/deploy-env-page-'.bin2hex(random_bytes(12));
+        mkdir($dir, 0700);
+        $keyFile = $dir.'/seal.key';
+        $this->container['deploySealer'] = new Sealer(new SealKeyFile($keyFile));
+        $this->transport->replies['/api/application.one'] = ['env' => 'LEGACY='.self::OLD_VALUE];
+
+        try {
+            foreach ([false, true] as $protected) {
+                $target = $this->target('Site', $protected ? 'app-2' : 'app-1', $protected);
+                $this->transport->requests = [];
+                $this->assertTaskRedirect($this->page($this->envPath($target), post: $this->envPost()));
+                [$request] = array_slice($this->requests(), -1);
+                $id = (int) $request['id'];
+                $this->assertSame($target, (int) $request['target_id']);
+                $this->assertSame('env', $request['action']);
+                $this->assertSame($protected ? 'pending_approval' : 'done', $request['status']);
+                $operations = array_map(static fn (array $key): string => $key['op'], json_decode($request['env_keys'], true));
+                $this->assertSame(['TOKEN' => 'set', 'LEGACY' => 'unset'], $operations);
+                $calls = $this->transport->requests;
+                [, $body] = $this->page($this->taskPath());
+                if ($protected) {
+                    $this->assertSame(['/api/application.one'], array_column($calls, 1));
+                    $this->assertNotEmpty($request['sealed_values']);
+                    $this->assertStringNotContainsString($request['sealed_values'], $body);
+                    $this->assertStringContainsString('Deploy request '.$id.' needs approval.', $body);
+                    $this->assertApprovalLink($this->xpath($body), $id);
+                } else {
+                    $this->assertSame(['/api/application.one', '/api/application.saveEnvironment'], array_column($calls, 1));
+                    $this->assertSame('TOKEN='.self::NEW_VALUE, $calls[1][2]['env']);
+                    $this->assertStringContainsString('Deploy request '.$id.' is done.', $body);
+                }
+
+                $events = $this->container['db']->table('deploy_events')->eq('request_id', $id)->findAll();
+                $this->assertNotEmpty($events);
+                $this->assertStringNotContainsString(self::NEW_VALUE, json_encode($events));
+                $this->assertStringNotContainsString(self::OLD_VALUE, json_encode($events));
+            }
+        } finally {
+            if (is_file($keyFile)) {
+                unlink($keyFile);
+            }
+            rmdir($dir);
+        }
+    }
+
+    public function testInvalidEnvChangesKeepNamesAndClearEveryValue(): void
+    {
+        $target = $this->target('Site', 'app-1');
+        $this->transport->replies['/api/application.one'] = ['env' => 'LEGACY='.self::OLD_VALUE];
+        $tooMany = array_map(static fn (int $i): string => 'KEY_'.$i, range(1, 100));
+        foreach ([
+            [['<bad"key>'], [self::NEW_VALUE]],
+            [['TOKEN'], [self::NEW_VALUE."\r"]],
+            [['TOKEN'], [self::NEW_VALUE."\n"]],
+            [$tooMany, array_fill(0, count($tooMany), self::NEW_VALUE)],
+        ] as [$names, $values]) {
+            $this->transport->requests = [];
+            [$status, $body, $redirect] = $this->page($this->envPath($target), post: [
+                'set_name' => $names, 'set_value' => $values, 'unset' => ['LEGACY'],
+            ]);
+            $this->assertSame(200, $status);
+            $this->assertNull($redirect);
+            $this->assertStringContainsString('Check the form and try again.', $body);
+            $xpath = $this->xpath($body);
+            $inputs = $xpath->query('//input[@name="set_name[]" and @value!=""]');
+            $this->assertSame($names, array_map(static fn ($input) => $input->getAttribute('value'), iterator_to_array($inputs)));
+            $this->assertSame(0, $xpath->query('//input[@name="set_value[]" and @value]')->length);
+            $this->assertSame(1, $xpath->query('//input[@name="unset[]" and @value="LEGACY" and @checked]')->length);
+            $this->assertSame([], $this->requests());
+            $this->assertSame(['/api/application.one'], array_column($this->transport->requests, 1));
+        }
+    }
+
+    public function testEnvChecksCsrfMembershipAndTargetScopeBeforeCallingDokploy(): void
+    {
+        $target = $this->target('Site', 'app-1');
+        $outside = $this->target('Outside', 'app-2');
+        $otherProject = (int) $this->container['projectModel']->create(['name' => 'Another project']);
+        $this->container['projectUserRoleModel']->addUser($otherProject, $this->userId('member'), Role::PROJECT_MEMBER);
+        $this->container['db']->table('deploy_targets')->eq('id', $outside)->update(['project_id' => $otherProject]);
+
+        foreach ([null, 'wrong'] as $token) {
+            $this->assertSame(403, $this->page($this->envPath($target), post: $this->envPost() + ['csrf_token' => $token])[0]);
+        }
+        foreach ([[null, 'viewer', $target], [$this->envPost(), 'outsider', $target], [null, 'member', $outside], [$this->envPost(), 'member', $outside]] as [$post, $user, $id]) {
+            $this->assertSame(403, $this->page($this->envPath($id), $user, $post)[0]);
+        }
+        $this->assertSame([], $this->requests());
+        $this->assertSame([], $this->transport->requests);
+    }
+
     public function testCancelAndWithdrawFlashResultsAndFrozenFailures(): void
     {
         $target = $this->target('Site', 'app-1');
@@ -355,6 +473,16 @@ final class DeployTaskControllerTest extends DeployPageTestCase
     private function runPath(): string
     {
         return '/deploy/task/'.$this->task.'/run';
+    }
+
+    private function envPath(int $target): string
+    {
+        return '/deploy/task/'.$this->task.'/env/'.$target;
+    }
+
+    private function envPost(): array
+    {
+        return ['set_name' => ['TOKEN', '', ''], 'set_value' => [self::NEW_VALUE, '', ''], 'unset' => ['LEGACY']];
     }
 
     private function requestPath(int $id, string $action): string
