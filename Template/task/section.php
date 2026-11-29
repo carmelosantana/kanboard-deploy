@@ -1,0 +1,60 @@
+<?php
+
+use Kanboard\Plugin\Deploy\Controller\DeployTaskController;
+
+$deploy = DeployTaskController::sectionData($this->app, $task);
+if ($deploy === []) {
+    return;
+}
+
+$taskParams = ['plugin' => 'Deploy', 'task_id' => (int) $task['id']];
+?>
+<section id="deploy" class="deploy-section">
+    <div class="page-header"><h2><?= t('Deploy') ?></h2></div>
+
+    <?php if ($deploy['pendingRequestId'] > 0): ?>
+        <p class="alert alert-success" role="status">
+            <?= t('Deploy request %s needs approval.', $deploy['pendingRequestId']) ?>
+            <?= $this->url->link(t('Approve'), 'DeployApprovalController', 'show', [
+                'plugin' => 'Deploy', 'request_id' => $deploy['pendingRequestId'],
+            ]) ?>
+        </p>
+    <?php endif ?>
+
+    <?php if ($deploy['showSetup']): ?>
+        <p><?= $this->url->link(t('Configure deployment targets'), 'DeployTargetController', 'index', [
+            'plugin' => 'Deploy', 'project_id' => (int) $task['project_id'],
+        ]) ?></p>
+    <?php elseif ($deploy['showTargets']): ?>
+        <table class="deploy-task-targets">
+            <thead>
+                <tr><th scope="col"><?= t('Target') ?></th><th scope="col"><?= t('Actions') ?></th></tr>
+            </thead>
+            <tbody>
+                <?php foreach ($deploy['targets'] as $target): ?>
+                    <tr>
+                        <td>
+                            <?= $this->text->e($target['label']) ?>
+                            <?php if ($target['protected']): ?>
+                                <small><?= t('needs approval') ?></small>
+                            <?php endif ?>
+                        </td>
+                        <td>
+                            <form method="post" action="<?= $this->url->href('DeployTaskController', 'run', $taskParams) ?>">
+                                <?= $this->form->csrf() ?>
+                                <input type="hidden" name="target_id" value="<?= $target['id'] ?>">
+                                <button type="submit" name="redeploy" value="0" class="btn"><?= t('Deploy') ?></button>
+                                <button type="submit" name="redeploy" value="1" class="btn"><?= t('Redeploy') ?></button>
+                                <?= $this->url->link(t('Change env'), 'DeployTaskController', 'env', $taskParams + ['target_id' => $target['id']]) ?>
+                            </form>
+                        </td>
+                    </tr>
+                <?php endforeach ?>
+            </tbody>
+        </table>
+    <?php endif ?>
+
+    <?php if ($deploy['requests'] !== []): ?>
+        <?= $this->render('Deploy:task/requests', $deploy) ?>
+    <?php endif ?>
+</section>
