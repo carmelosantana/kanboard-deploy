@@ -392,6 +392,11 @@ final class StreamTransport implements Transport
             $bytes = self::embeddedIpv4($bytes, $allowTunnels) ?? $bytes;
         }
 
+        // Deny cloud metadata endpoints even when private destinations are enabled.
+        if ($bytes === inet_pton('100.100.100.200') || $bytes === inet_pton('fd00:ec2::254')) {
+            return 'blocked';
+        }
+
         $first = ord($bytes[0]);
         $second = ord($bytes[1]);
         if (strlen($bytes) === 4) {

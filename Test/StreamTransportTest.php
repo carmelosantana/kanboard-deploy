@@ -395,6 +395,10 @@ final class StreamTransportTest extends Base
     {
         // Killed by skipping the HTTPS check, checking only the first answer, or accepting a blocked range.
         return [
+            'shared IPv4 metadata with opt-in' => ['metadata.test', ['100.100.100.200'], true],
+            'mapped IPv4 metadata with opt-in' => ['metadata.test', ['::ffff:100.100.100.200'], true],
+            'NAT64 IPv4 metadata with opt-in' => ['metadata.test', ['64:ff9b::100.100.100.200'], true],
+            'IPv6 metadata with opt-in' => ['metadata.test', ['fd00:ec2::254'], true],
             'metadata with opt-in' => ['metadata.test', ['169.254.169.254'], true],
             'private without opt-in' => ['lan.test', ['10.0.0.5'], false],
             'mixed public and private' => ['dokploy.example', ['93.184.216.34', '10.0.0.1'], false],
@@ -472,6 +476,7 @@ final class StreamTransportTest extends Base
             'private with opt-in' => ['lan.test', ['10.0.0.5'], true, '10.0.0.5', 'lan.test', ['lan.test']],
             '6to4 with private IPv4 and opt-in' => ['lan.test', ['2002:c0a8:0101::1'], true, '[2002:c0a8:0101::1]', 'lan.test', ['lan.test']],
             'Teredo with private IPv4 and opt-in' => ['lan.test', ['2001:0:4136:e378:8000:63bf:3f57:fefe'], true, '[2001:0:4136:e378:8000:63bf:3f57:fefe]', 'lan.test', ['lan.test']],
+            'unique local IPv6 with opt-in' => ['lan.test', ['fd12::1'], true, '[fd12::1]', 'lan.test', ['lan.test']],
             'shared address space with opt-in' => ['100.64.0.1', [], true, '100.64.0.1', '100.64.0.1', []],
             'trailing DNS dot' => ['dokploy.example.', ['93.184.216.34'], false, '93.184.216.34', 'dokploy.example', ['dokploy.example'], 'dokploy.example'],
             'public with port' => ['dokploy.example:8443', ['93.184.216.34', '93.184.216.35'], false, '93.184.216.34:8443', 'dokploy.example', ['dokploy.example']],
