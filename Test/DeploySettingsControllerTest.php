@@ -2,6 +2,7 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
+use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Backend\BackendException;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Backend\CheckResult;
@@ -172,12 +173,42 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $this->assertEquals([$busy], array_column($model->forProject($this->projectId()), 'id'));
     }
 
+    public function testRemovingMissingConnectionFlashesInvalidParams(): void
+    {
+        $this->assertRedirect($this->page($this->action(999999, 'remove'), []));
+        [, $body] = $this->page(self::PATH);
+
+        $this->assertStringContainsString('Check the form and try again.', $body);
+        $this->assertStringNotContainsString('Connection removed.', $body);
+    }
+
     /** @dataProvider actions */
     public function testProjectManagerCannotUseSettingsActions(string $action): void
     {
         $id = $this->connection();
         $post = $action === 'index' ? null : self::INPUT + ['project_id' => (string) $this->projectId()];
         [$status] = $this->page($this->action($id, $action), $post, 'manager');
+        $this->assertSame(403, $status);
+    }
+
+    /** @dataProvider actions */
+    public function testSettingsActionsRecheckAdminAccess(string $action): void
+    {
+        $this->container['applicationAccessMap']->add('DeploySettingsController', $action, Role::APP_USER);
+        $id = $this->connection();
+        if ($action === 'unshare') {
+            $this->container['deployConnections']->share($id, $this->projectId());
+        }
+        $tables = ['deploy_connections', 'deploy_connection_projects'];
+        $before = $this->snapshot($tables);
+        $transport = new FakeTransport();
+        $this->container['deployBackends'] = new BackendRegistry($transport);
+        $post = $action === 'index' ? null : self::INPUT + ['project_id' => (string) $this->projectId()];
+
+        [$status] = $this->page($this->action($id, $action), $post, 'manager');
+
+        $this->assertSame($before, $this->snapshot($tables));
+        $this->assertSame([], $transport->requests);
         $this->assertSame(403, $status);
     }
 

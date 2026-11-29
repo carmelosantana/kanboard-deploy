@@ -131,11 +131,17 @@ final class ConnectionModel
         try {
             // Lock the parent row against foreign-key inserts before checking for targets.
             if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
-                $pdo->prepare('UPDATE '.self::TABLE.' SET id = id WHERE id = ?')->execute([$id]);
+                $lock = $pdo->prepare('UPDATE '.self::TABLE.' SET id = id WHERE id = ?');
+                $lock->execute([$id]);
+                $exists = $lock->rowCount() > 0;
             } else {
                 $lock = $pdo->prepare('SELECT id FROM '.self::TABLE.' WHERE id = ? FOR UPDATE');
                 $lock->execute([$id]);
-                $lock->closeCursor();
+                $exists = $lock->fetchColumn() !== false;
+            }
+            $lock->closeCursor();
+            if (!$exists) {
+                throw new InvalidArgumentException('not_found');
             }
 
             $projects = [];

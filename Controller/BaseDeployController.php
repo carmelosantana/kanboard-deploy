@@ -46,8 +46,7 @@ abstract class BaseDeployController extends BaseController
             return self::REASON_MESSAGES[$reason];
         }
 
-        $reasonCode = $reason !== null && preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $reason) ? $reason : (string) $code;
-        $this->logger->warning($reasonCode);
+        $this->logger->warning('unknown_reason');
         return 'Something went wrong.';
     }
 

@@ -7,6 +7,7 @@ use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Deploy\Controller\BaseDeployController;
 use Kanboard\Plugin\Deploy\Model\DeployProcedureModel;
 use PhpToken;
+use Psr\Log\LoggerInterface;
 use ReflectionClass;
 use ReflectionProperty;
 
@@ -146,6 +147,20 @@ final class PluginRoutesTest extends DeployPageTestCase
     {
         $controller = new class ($this->container) extends BaseDeployController {};
         $this->assertSame($message, $controller->reasonMessage($code, $reason));
+    }
+
+    public function testUnknownReasonLogsOnlyTheReasonCode(): void
+    {
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->once())->method('warning')->with('unknown_reason', []);
+        $this->container['logger'] = $logger;
+        $controller = new class ($this->container) extends BaseDeployController {};
+        $reason = '<x>';
+
+        $message = $controller->reasonMessage(-32002, $reason);
+
+        $this->assertStringNotContainsString($reason, $message);
+        $this->assertSame('Something went wrong.', $message);
     }
 
     public static function reasons(): iterable
