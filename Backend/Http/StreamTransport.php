@@ -15,7 +15,7 @@ final class StreamTransport implements Transport
     /** @var Closure(string): list<string> */
     private readonly Closure $resolver;
 
-    /** @var Closure(string, resource): (resource|false) */
+    /** @var null|Closure(string, resource, float, list<string>): (resource|false) Opens a TCP stream for a pinned URL. */
     private readonly ?Closure $opener;
 
     public function __construct(
@@ -23,6 +23,7 @@ final class StreamTransport implements Transport
         private readonly float $timeout = 8,
         ?callable $resolver = null,
         ?callable $opener = null,
+        private readonly ?string $caFile = null,
     ) {
         $this->resolver = ($resolver ?? self::defaultResolver(
             static fn (string $host): array => gethostbynamel($host) ?: [],
@@ -58,20 +59,8 @@ final class StreamTransport implements Transport
         }
 
         $headers = ['Accept: application/json', 'Connection: close', 'x-api-key: '.$key];
-        $options = [
-            'method' => $method,
-            'follow_location' => 0,
-            'max_redirects' => 0,
-            'ignore_errors' => true,
-            'protocol_version' => 1.1,
-        ];
-
-        $wrapperTimedOut = false;
-        // The wrapper can include request data in its warnings. Keep only the timeout signal.
-        set_error_handler(static function (int $severity, string $message) use (&$wrapperTimedOut): bool {
-            $wrapperTimedOut = $wrapperTimedOut || str_contains($message, 'timed out');
-            return true;
-        }, E_WARNING);
+        $content = '';
+        set_error_handler(static fn (): bool => true, E_WARNING);
 
         $deadline = hrtime(true) / 1e9 + $this->timeout;
         try {
@@ -80,18 +69,17 @@ final class StreamTransport implements Transport
             if ($method === 'POST') {
                 $headers[] = 'Content-Type: application/json';
                 try {
-                    $options['content'] = json_encode($data, JSON_THROW_ON_ERROR);
+                    $content = json_encode($data, JSON_THROW_ON_ERROR);
                 } catch (JsonException) {
                     throw new BackendException('bad_response');
                 }
+                $headers[] = 'Content-Length: '.strlen($content);
             } elseif ($data !== []) {
                 $query = http_build_query($data, '', '&', PHP_QUERY_RFC3986);
                 $url .= (str_contains($url, '?') ? '&' : '?').$query;
             }
 
-            $options['timeout'] = $this->remaining($deadline) / 1e6;
-            $options['header'] = $headers;
-            $contextOptions = ['http' => $options];
+            $contextOptions = [];
             if ($tlsPeer !== null) {
                 $contextOptions['ssl'] = [
                     'peer_name' => $tlsPeer,
@@ -99,33 +87,23 @@ final class StreamTransport implements Transport
                     'verify_peer' => true,
                     'verify_peer_name' => true,
                 ];
+                if ($this->caFile !== null) {
+                    $contextOptions['ssl']['cafile'] = $this->caFile;
+                }
             }
             $context = stream_context_create($contextOptions);
-            // The HTTP wrapper reads the full response header inside fopen(), where
-            // its inactivity timeout cannot enforce a total deadline.
-            $stream = $this->opener === null
-                ? $this->connect($url, $context, $deadline)
-                : ($this->opener)($url, $context);
+            $stream = $this->connect($url, $context, $deadline, $headers);
             if ($stream === false) {
-                $timedOut = $wrapperTimedOut || hrtime(true) / 1e9 >= $deadline;
-                throw new BackendException($timedOut ? 'timeout' : 'unreachable');
+                $this->remaining($deadline);
+                throw new BackendException('unreachable');
             }
 
             try {
                 $buffer = '';
-                $responseHeaders = [];
-                if ($this->opener === null) {
-                    $parts = parse_url($url);
-                    $target = $parts['path'].(isset($parts['query']) ? '?'.$parts['query'] : '');
-                    $content = $options['content'] ?? '';
-                    if (isset($options['content'])) {
-                        $headers[] = 'Content-Length: '.strlen($content);
-                    }
-                    $this->send($stream, "$method $target HTTP/1.1\r\n".implode("\r\n", $headers)."\r\n\r\n".$content, $deadline);
-                    [$status, $responseHeaders] = $this->readHeaders($stream, $buffer, $deadline);
-                } else {
-                    $status = $this->status(stream_get_meta_data($stream)['wrapper_data'] ?? []);
-                }
+                $parts = parse_url($url);
+                $target = $parts['path'].(isset($parts['query']) ? '?'.$parts['query'] : '');
+                $this->send($stream, "$method $target HTTP/1.1\r\n".implode("\r\n", $headers)."\r\n\r\n".$content, $deadline);
+                [$status, $responseHeaders] = $this->readHeaders($stream, $buffer, $deadline);
 
                 $errorKeys = [];
                 $readLimit = self::SUCCESS_BODY_CAP + 1;
@@ -145,29 +123,59 @@ final class StreamTransport implements Transport
         return $this->decode(new Response($status, $body), $method, $key, $errorKeys);
     }
 
-    private function connect(string $url, $context, float $deadline)
+    private function connect(string $url, $context, float $deadline, #[\SensitiveParameter] array $headers)
     {
         $parts = parse_url($url);
         $tls = $parts['scheme'] === 'https';
         $port = $parts['port'] ?? ($tls ? 443 : 80);
-        $remaining = $this->remaining($deadline);
-        $stream = stream_socket_client('tcp://'.$parts['host'].':'.$port, $errno, $error, $remaining / 1e6, STREAM_CLIENT_CONNECT, $context);
+        $timeout = $this->remaining($deadline) / 1e6;
+        $stream = $this->opener === null
+            ? stream_socket_client('tcp://'.$parts['host'].':'.$port, $errno, $error, $timeout, STREAM_CLIENT_CONNECT, $context)
+            : ($this->opener)($url, $context, $timeout, $headers);
         if ($stream === false || !$tls) {
             return $stream;
         }
 
         try {
-            $this->setTimeout($stream, $deadline);
-            if (stream_socket_enable_crypto($stream, true, STREAM_CRYPTO_METHOD_TLS_CLIENT) === true) {
+            if ($this->enableTls($stream, $deadline)) {
                 return $stream;
             }
-            $this->checkTimeout($stream, $deadline);
         } catch (BackendException $exception) {
             fclose($stream);
             throw $exception;
         }
         fclose($stream);
         return false;
+    }
+
+    private function enableTls($stream, float $deadline): bool
+    {
+        if (!stream_set_blocking($stream, false)) {
+            return false;
+        }
+
+        while (true) {
+            $this->remaining($deadline);
+            $encrypted = stream_socket_enable_crypto($stream, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
+            $remaining = $this->remaining($deadline);
+            if ($encrypted !== 0) {
+                return $encrypted && stream_set_blocking($stream, true);
+            }
+
+            $read = $write = [$stream];
+            $except = null;
+            $ready = stream_select($read, $write, $except, intdiv($remaining, 1_000_000), $remaining % 1_000_000);
+            if ($ready === false) {
+                return false;
+            }
+            if ($ready === 0) {
+                throw new BackendException('timeout');
+            }
+            if ($read === []) {
+                // A writable socket can still be waiting for a TLS reply.
+                usleep(min(1_000, $this->remaining($deadline)));
+            }
+        }
     }
 
     private function remaining(float $deadline, ?int $status = null): int

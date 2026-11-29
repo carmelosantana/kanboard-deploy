@@ -210,18 +210,102 @@ final class StreamTransportTest extends Base
         }
     }
 
-    private function startRawStub(string $response): array
+    /** @dataProvider tlsConnectDelays */
+    public function testSilentTlsPeerTimesOutWithinTheTotalBudget(float $connectDelay): void
     {
-        $listener = stream_socket_server('tcp://127.0.0.1:0');
-        $this->assertIsResource($listener);
-        $url = 'http://127.0.0.1:'.StubServer::port($listener).'/'.$response;
+        [$server, $url] = $this->startRawStub('silent-tls');
+        try {
+            $opener = $connectDelay === 0.0 ? null : static function (string $url, $context, float $timeout) use ($connectDelay) {
+                $stream = stream_socket_client('tcp://'.parse_url($url, PHP_URL_HOST).':'.parse_url($url, PHP_URL_PORT),
+                    $errno, $error, $timeout, STREAM_CLIENT_CONNECT, $context);
+                // Simulate a slow connect after the socket has captured its connect timeout.
+                usleep((int) ($connectDelay * 1e6));
+                return $stream;
+            };
+            $transport = new StreamTransport(true, 2, opener: $opener);
+            $started = hrtime(true);
+            $exception = $this->failure(fn () => $transport->get($url, [], self::KEY));
+            $elapsed = (hrtime(true) - $started) / 1e9;
+            $this->assertSame('timeout', $exception->reason());
+            $this->assertGreaterThanOrEqual(1.9, $elapsed);
+            $this->assertLessThan(3, $elapsed);
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+        }
+    }
+
+    public static function tlsConnectDelays(): array
+    {
+        return ['ordinary TCP connect' => [0.0], 'slow TCP connect' => [1.5]];
+    }
+
+    /** @dataProvider tlsVerificationCases */
+    public function testVerifiesTlsCertificateOnTheRealConnection(string $host, bool $trustCert, ?string $reason): void
+    {
+        $directory = sys_get_temp_dir().'/deploy-tls-'.bin2hex(random_bytes(8));
+        $this->assertTrue(mkdir($directory, 0700));
+        $certFile = $directory.'/cert.pem';
+        $keyFile = $directory.'/key.pem';
+        try {
+            $key = openssl_pkey_new(['private_key_bits' => 2048]);
+            $csr = openssl_csr_new(['commonName' => 'dokploy.test'], $key);
+            $cert = openssl_csr_sign($csr, null, $key, 1);
+            $this->assertTrue(openssl_x509_export_to_file($cert, $certFile));
+            $this->assertTrue(openssl_pkey_export_to_file($key, $keyFile));
+
+            [$server, $url] = $this->startRawStub('tls', $host, $certFile, $keyFile);
+            try {
+                $options = ['resolver' => static fn (string $name): array => ['127.0.0.1']];
+                if ($trustCert) {
+                    $options['caFile'] = $certFile;
+                }
+                $transport = new StreamTransport(true, 2, ...$options);
+                $request = fn () => $transport->get($url, [], self::KEY);
+                if ($reason === null) {
+                    $this->assertSame(['ok' => true], $request());
+                } else {
+                    $this->assertSame($reason, $this->failure($request)->reason());
+                }
+            } finally {
+                proc_terminate($server);
+                proc_close($server);
+            }
+        } finally {
+            foreach (glob($directory.'/*') as $file) {
+                unlink($file);
+            }
+            rmdir($directory);
+        }
+    }
+
+    public static function tlsVerificationCases(): array
+    {
+        return [
+            'untrusted certificate' => ['dokploy.test', false, 'unreachable'],
+            'trusted certificate, matching name' => ['dokploy.test', true, null],
+            'trusted certificate, wrong name' => ['wrong.test', true, 'unreachable'],
+        ];
+    }
+
+    private function startRawStub(string $response, string $host = '127.0.0.1', string ...$args): array
+    {
         $server = proc_open(
-            [PHP_BINARY, __DIR__.'/Http/stub.php', $response],
-            [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w'], 3 => $listener],
+            [PHP_BINARY, __DIR__.'/Http/stub.php', $response, ...$args],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']],
             $pipes,
         );
-        fclose($listener);
         $this->assertIsResource($server);
+        stream_set_timeout($pipes[1], 2);
+        $address = trim(fgets($pipes[1]) ?: '');
+        fclose($pipes[1]);
+        if (!preg_match('/^127\.0\.0\.1:([0-9]+)$/D', $address, $match)) {
+            proc_terminate($server);
+            proc_close($server);
+            $this->fail('The raw stub did not start');
+        }
+        $scheme = str_ends_with($response, 'tls') ? 'https' : 'http';
+        $url = $scheme.'://'.$host.':'.$match[1].'/'.$response;
         return [$server, $url];
     }
 
@@ -354,15 +438,17 @@ final class StreamTransportTest extends Base
         $lookups = [];
         $openedUrl = null;
         $options = [];
+        $headers = [];
         $transport = new StreamTransport(
             allowPrivate: $allowPrivate,
             resolver: static function (string $host) use ($addresses, &$lookups): array {
                 $lookups[] = $host;
                 return $addresses;
             },
-            opener: static function (string $url, $context) use (&$openedUrl, &$options): false {
+            opener: static function (string $url, $context, float $timeout, array $requestHeaders) use (&$openedUrl, &$options, &$headers): false {
                 $openedUrl = $url;
                 $options = stream_context_get_options($context);
+                $headers = $requestHeaders;
                 return false;
             },
         );
@@ -372,13 +458,12 @@ final class StreamTransportTest extends Base
         $this->assertSame('unreachable', $exception->reason());
         $this->assertSame($expectedLookups, $lookups);
         $this->assertSame('https://'.$pinnedHost.'/dokploy/api?keep=1&a=b%20c', $openedUrl);
-        $this->assertTrue(in_array('Host: '.($hostHeader ?? $urlHost), $options['http']['header'], true));
+        $this->assertContains('Host: '.($hostHeader ?? $urlHost), $headers);
         $this->assertSame($peerName, $options['ssl']['peer_name']);
         $this->assertTrue($options['ssl']['SNI_enabled']);
         $this->assertTrue($options['ssl']['verify_peer']);
         $this->assertTrue($options['ssl']['verify_peer_name']);
-        $this->assertSame(0, $options['http']['follow_location']);
-        $this->assertArrayNotHasKey('proxy', $options['http']);
+        $this->assertArrayNotHasKey('http', $options);
     }
 
     public static function pinnedAddresses(): array
@@ -401,20 +486,20 @@ final class StreamTransportTest extends Base
     public function testHttpPinsTheAddressAndPreservesTheHost(string $host, array $addresses, string $pinnedHost): void
     {
         $openedUrl = null;
-        $options = [];
+        $headers = [];
         $transport = new StreamTransport(
             allowPrivate: true,
             resolver: static fn (string $name): array => $addresses,
-            opener: static function (string $url, $context) use (&$openedUrl, &$options): false {
+            opener: static function (string $url, $context, float $timeout, array $requestHeaders) use (&$openedUrl, &$headers): false {
                 $openedUrl = $url;
-                $options = stream_context_get_options($context);
+                $headers = $requestHeaders;
                 return false;
             },
         );
         $exception = $this->failure(fn () => $transport->get('http://'.$host.':8080/x', [], self::KEY));
         $this->assertSame('unreachable', $exception->reason());
         $this->assertSame('http://'.$pinnedHost.':8080/x', $openedUrl);
-        $this->assertTrue(in_array('Host: '.$host.':8080', $options['http']['header'], true));
+        $this->assertContains('Host: '.$host.':8080', $headers);
     }
 
     public static function pinnedHttpAddresses(): array

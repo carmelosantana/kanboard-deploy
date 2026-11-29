@@ -2,13 +2,31 @@
 
 // The CLI fixture controls HTTP framing directly.
 if (PHP_SAPI === 'cli') {
-    $listener = fopen('php://fd/3', 'r+');
+    $listener = stream_socket_server('tcp://127.0.0.1:0');
+    if ($listener === false) {
+        exit(1);
+    }
+    fwrite(STDOUT, stream_socket_get_name($listener, false)."\n");
     $client = stream_socket_accept($listener, 5);
     if ($client === false) {
         exit(1);
     }
+    if ($argv[1] === 'silent-tls') {
+        sleep(5);
+        exit;
+    }
     stream_set_timeout($client, 2);
+    if ($argv[1] === 'tls') {
+        stream_context_set_options($client, ['ssl' => ['local_cert' => $argv[2], 'local_pk' => $argv[3]]]);
+        if (@stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER) !== true) {
+            exit;
+        }
+    }
     while (($line = fgets($client)) !== false && $line !== "\r\n") {
+    }
+    if ($argv[1] === 'tls') {
+        fwrite($client, "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
+        exit;
     }
     if ($argv[1] === 'chunked') {
         fwrite($client, "HTTP/1.1 100 Continue\r\n\r\n"
