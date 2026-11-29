@@ -3,18 +3,16 @@
 namespace Kanboard\Plugin\Deploy\Controller;
 
 use DomainException;
-use JsonException;
 use Kanboard\Core\Controller\AccessForbiddenException;
-use Kanboard\Plugin\Deploy\Backend\BackendException;
 use Kanboard\Plugin\Deploy\Model\Access;
 use Kanboard\Plugin\Deploy\Model\EnvDiff;
-use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
+use Throwable;
 
 final class DeployApprovalController extends BaseDeployController
 {
     public function show(): void
     {
-        $this->response->withHeader('Cache-Control', 'no-store');
+        $this->setApprovalHeaders();
         if ($this->request->getMethod() !== 'GET') {
             throw new AccessForbiddenException();
         }
@@ -24,7 +22,7 @@ final class DeployApprovalController extends BaseDeployController
 
     public function approve(): void
     {
-        $this->response->withHeader('Cache-Control', 'no-store');
+        $this->setApprovalHeaders();
         if (!$this->request->isPost()) {
             throw new AccessForbiddenException();
         }
@@ -32,7 +30,7 @@ final class DeployApprovalController extends BaseDeployController
 
         $request = $this->getDeployRequest();
         $userId = (int) $this->userSession->getId();
-        if ((new Access($this->container))->canApprove($userId, $request) !== null) {
+        if ($request === null || (new Access($this->container))->canApprove($userId, $request) !== null) {
             $this->renderApproval($request);
             return;
         }
@@ -60,23 +58,25 @@ final class DeployApprovalController extends BaseDeployController
         ], 'deploy'));
     }
 
-    private function getDeployRequest(): array
+    private function setApprovalHeaders(): void
     {
-        $requestId = $this->request->getIntegerParam('request_id');
-        $request = $this->deployRequests->getById($requestId);
-        if ($request === null) {
-            throw new AccessForbiddenException();
-        }
-
-        return $request;
+        $this->response
+            ->withHeader('Cache-Control', 'no-store')
+            ->withXframe()
+            ->withContentSecurityPolicy(['frame-ancestors' => "'none'"] + $this->container['cspRules']);
     }
 
-    private function renderApproval(#[\SensitiveParameter] array $request): void
+    private function getDeployRequest(): ?array
+    {
+        return $this->deployRequests->getById($this->request->getIntegerParam('request_id'));
+    }
+
+    private function renderApproval(#[\SensitiveParameter] ?array $request): void
     {
         $userId = (int) $this->userSession->getId();
-        $denial = (new Access($this->container))->canApprove($userId, $request);
-        $requestId = (int) $request['id'];
-        $status = $request['status'];
+        $denial = $request === null ? 'project' : (new Access($this->container))->canApprove($userId, $request);
+        $requestId = (int) ($request['id'] ?? 0);
+        $status = $request['status'] ?? null;
         if ($status === 'pending_approval' && (int) $request['expires_at'] <= ($this->container['deployClock'])()) {
             $status = 'expired';
         }
@@ -131,16 +131,17 @@ final class DeployApprovalController extends BaseDeployController
             return null;
         }
 
-        $connection = $this->deployConnections->getById((int) $target['connection_id']);
-        if ($connection === null || $connection['last_check_status'] === 'version_too_old') {
-            return null;
-        }
-
         try {
+            $connection = $this->deployConnections->getById((int) $target['connection_id']);
+            if ($connection === null || $connection['last_check_status'] === 'version_too_old') {
+                return null;
+            }
+
             $key = $this->deployKeySource->key($connection['vault_ref'], 'deploy:target');
             $backend = $this->deployBackends->get($connection['backend'], $connection, $key);
             return EnvDiff::maskedKeys($backend->env($target), json_decode($envKeys ?? '[]', true, flags: JSON_THROW_ON_ERROR));
-        } catch (BackendException|KeyUnavailable|JsonException) {
+        } catch (Throwable $exception) {
+            $this->logger->warning($exception::class);
             return null;
         }
     }

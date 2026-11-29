@@ -74,8 +74,7 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
 
         [$status, $body] = $this->page($id);
         $this->assertSame(200, $status);
-        $headers = (new ReflectionProperty(Response::class, 'httpHeaders'))->getValue($this->container['response']);
-        $this->assertSame('no-store', $headers['Cache-Control'] ?? null);
+        $this->assertApprovalHeaders();
         $xpath = $this->xpath($body);
         $this->assertSame("Approve deploy request $id", $xpath->evaluate('normalize-space(//section[@class="deploy-approval"]//h2)'));
         foreach (['Production &lt;web&gt;', 'app-&lt;web&gt;', 'application', 'env', 'requester &lt;dev&gt;'] as $text) {
@@ -161,6 +160,18 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
         $this->assertSame(0, $this->form($this->xpath($body))->length);
     }
 
+    public function testOutsiderGetsSameResponseForMissingAndInaccessibleRequests(): void
+    {
+        $id = $this->pendingDeploy();
+        [$existingStatus, $existingBody] = $this->page($id, user: 'outsider');
+        [$missingStatus, $missingBody] = $this->page(999999, user: 'outsider');
+
+        $this->assertSame(403, $existingStatus);
+        $this->assertSame($existingStatus, $missingStatus);
+        $logoutToken = '/(action=logout&amp;csrf_token=)[a-f0-9]{64}/';
+        $this->assertSame(preg_replace($logoutToken, '$1', $existingBody), preg_replace($logoutToken, '$1', $missingBody));
+    }
+
     public function testEndedAndLapsedRequestsShowStatusWithoutMutatingOnGet(): void
     {
         foreach (['withdrawn', 'refused', 'expired', 'pending_approval'] as $storedStatus) {
@@ -201,11 +212,25 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
         ]);
 
         $this->assertSame(200, $status);
+        $this->assertApprovalHeaders();
         $this->assertNull($redirect);
         $this->assertStringContainsString('Password or 2FA code not accepted.', $body);
         $this->assertSame(1, $this->form($this->xpath($body))->length);
         $this->assertPending($id);
         $this->assertSame([], $this->transport->requests);
+    }
+
+    public function testInvalidServiceKindMakesDiffUnavailableAndKeepsApprovalForm(): void
+    {
+        $id = $this->pendingEnv();
+        $this->container['db']->table('deploy_targets')->eq('id', $this->target)->update(['service_kind' => 'bogus']);
+
+        [$status, $body] = $this->page($id);
+
+        $this->assertSame(200, $status);
+        $this->assertStringContainsString('Environment diff unavailable.', $body);
+        $this->assertSame(1, $this->form($this->xpath($body))->length);
+        $this->assertPending($id);
     }
 
     public function testInFlightConflictLeavesRequestPending(): void
@@ -293,6 +318,14 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
     {
         $this->assertSame('pending_approval', $this->request($id)['status']);
         $this->assertNull($this->request($id)['approved_by']);
+    }
+
+    private function assertApprovalHeaders(): void
+    {
+        $headers = (new ReflectionProperty(Response::class, 'httpHeaders'))->getValue($this->container['response']);
+        $this->assertSame('no-store', $headers['Cache-Control'] ?? null);
+        $this->assertSame('DENY', $headers['X-Frame-Options'] ?? null);
+        $this->assertStringContainsString("frame-ancestors 'none'", $headers['Content-Security-Policy'] ?? '');
     }
 
     private function path(int $id, string $action): string
