@@ -11,7 +11,10 @@ $availableProjects = array_diff_key($projects, $connection['shares']);
         <dt>allow_private</dt>
         <dd><?= $connection['allow_private'] ? t('Yes') : t('No') ?></dd>
         <dt><?= t('Last check status') ?></dt>
-        <dd><?= $this->text->e($connection['last_check_status'] ?? t('Unchecked')) ?></dd>
+        <dd><?= $this->render('Deploy:layout/status', [
+            'status' => $connection['last_check_status'] ?? 'unchecked',
+            'label' => $connection['last_check_status'] ?? t('Unchecked'),
+        ]) ?></dd>
         <dt><?= t('Dokploy version') ?></dt>
         <dd><?= $this->text->e($connection['backend_version'] ?? t('Unknown')) ?></dd>
     </dl>

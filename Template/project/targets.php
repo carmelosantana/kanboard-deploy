@@ -6,30 +6,41 @@
 <?php if ($targets === []): ?>
     <p><?= t('No targets added.') ?></p>
 <?php else: ?>
-    <table class="deploy-targets">
-        <thead>
-            <tr>
-                <th scope="col"><?= t('Label') ?></th>
-                <th scope="col"><?= t('Kind') ?></th>
-                <th scope="col"><?= t('Service') ?></th>
-                <th scope="col"><?= t('Environment') ?></th>
-                <th scope="col"><?= t('Actions') ?></th>
+    <table class="deploy-targets deploy-table" role="table">
+        <thead role="rowgroup">
+            <tr role="row">
+                <th scope="col" role="columnheader"><?= t('Label') ?></th>
+                <th scope="col" role="columnheader"><?= t('Kind') ?></th>
+                <th scope="col" role="columnheader"><?= t('Service') ?></th>
+                <th scope="col" role="columnheader"><?= t('Environment') ?></th>
+                <th scope="col" role="columnheader"><?= t('Actions') ?></th>
             </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
             <?php foreach ($targets as $target): ?>
                 <?php $targetRoute = $route + ['target_id' => (int) $target['id']]; ?>
-                <tr>
-                    <td>
+                <tr role="row">
+                    <td role="cell">
+                        <span class="deploy-cell-label" aria-hidden="true" data-deploy-label="<?= $this->text->e(t('Label')) ?>"></span>
                         <?= $this->text->e($target['label']) ?>
                         <?php if ($target['protected']): ?>
-                            <span class="badge deploy-protected"><?= t('Protected') ?></span>
+                            <?= $this->render('Deploy:layout/status', ['status' => 'protected', 'label' => t('Protected')]) ?>
                         <?php endif ?>
                     </td>
-                    <td><?= $this->text->e($target['service_kind']) ?></td>
-                    <td><?= $this->text->e($target['service_name']) ?></td>
-                    <td><?= $this->text->e($target['environment_name'] ?: t('Default')) ?></td>
-                    <td>
+                    <td role="cell">
+                        <span class="deploy-cell-label" aria-hidden="true" data-deploy-label="<?= $this->text->e(t('Kind')) ?>"></span>
+                        <?= $this->text->e($target['service_kind']) ?>
+                    </td>
+                    <td role="cell">
+                        <span class="deploy-cell-label" aria-hidden="true" data-deploy-label="<?= $this->text->e(t('Service')) ?>"></span>
+                        <?= $this->text->e($target['service_name']) ?>
+                    </td>
+                    <td role="cell">
+                        <span class="deploy-cell-label" aria-hidden="true" data-deploy-label="<?= $this->text->e(t('Environment')) ?>"></span>
+                        <?= $this->text->e($target['environment_name'] ?: t('Default')) ?>
+                    </td>
+                    <td role="cell">
+                        <span class="deploy-cell-label" aria-hidden="true" data-deploy-label="<?= $this->text->e(t('Actions')) ?>"></span>
                         <form method="post" action="<?= $this->url->href('DeployTargetController', 'remove', $targetRoute) ?>">
                             <?= $this->form->csrf() ?>
                             <button class="btn" type="submit"><?= t('Remove') ?></button>

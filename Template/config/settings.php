@@ -15,8 +15,10 @@
     ?>
     <dl>
         <?php foreach ($checks as $id => $status): ?>
-            <dt><?= $this->text->e($checkLabels[$id]) ?></dt>
-            <dd><?= $this->text->e($status) ?></dd>
+            <div class="deploy-check deploy-status--<?= $this->text->e($status) ?>">
+                <dt><?= $this->text->e($checkLabels[$id]) ?></dt>
+                <dd><?= $this->text->e($status) ?></dd>
+            </div>
         <?php endforeach ?>
     </dl>
 </section>

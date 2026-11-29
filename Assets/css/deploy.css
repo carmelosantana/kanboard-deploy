@@ -1,4 +1,107 @@
 .deploy-setup-notice {
-    border-inline-start: 0.25rem solid var(--destructive, #a94442);
+    border-inline-start: 0.25rem solid var(--destructive, var(--alert-border-color-error, #a94442));
     padding-inline-start: var(--space-3, 0.75rem);
+}
+
+.deploy-status,
+.deploy-check dd {
+    display: inline-block;
+    padding: 0.125em 0.6em;
+    border: 1px solid var(--deploy-status-border, var(--border, var(--table-border-color, #ddd)));
+    border-radius: 9999px;
+    background-color: var(--muted, var(--table-nth-background-color, #f5f5f5));
+    color: var(--foreground, var(--color-primary, #333));
+    font-size: 0.875em;
+    font-weight: 600;
+}
+
+.deploy-status--ok,
+.deploy-status--done {
+    --deploy-status-border: var(--success, var(--alert-border-color-success, #3c763d));
+}
+
+.deploy-status--warn,
+.deploy-status--warn_owner_key,
+.deploy-status--pending_approval,
+.deploy-status--protected {
+    --deploy-status-border: var(--warning, #996515);
+}
+
+.deploy-status--fail,
+.deploy-status--error,
+.deploy-status--refused {
+    --deploy-status-border: var(--destructive-text, var(--alert-color-error, #a94442));
+}
+
+.deploy-table td,
+.deploy-connection dd,
+.deploy-approval dd {
+    overflow-wrap: anywhere;
+}
+
+.deploy-cell-label {
+    display: none;
+}
+
+.deploy-log {
+    margin-inline: 0;
+}
+
+.deploy-log pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+    .deploy-table,
+    .deploy-table tbody {
+        display: block;
+    }
+
+    .deploy-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .deploy-table tr {
+        display: block;
+    }
+
+    .deploy-table tbody tr {
+        margin-block-end: var(--space-3, 0.75rem);
+        padding: var(--space-2, 0.5rem);
+        border: 1px solid var(--border, var(--table-border-color, #ddd));
+        border-radius: var(--radius-md, 0.375rem);
+        background-color: var(--card, var(--body-background-color, #fff));
+    }
+
+    .deploy-table td {
+        display: block;
+        border: 0;
+        padding: var(--space-1, 0.25rem);
+    }
+
+    .deploy-cell-label {
+        display: block;
+        color: var(--muted-foreground, var(--color-primary, #333));
+        font-weight: 600;
+    }
+
+    .deploy-cell-label::before {
+        content: attr(data-deploy-label);
+    }
+
+    .deploy-env fieldset {
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .deploy-env-row label,
+    .deploy-approval form label {
+        display: block;
+    }
 }

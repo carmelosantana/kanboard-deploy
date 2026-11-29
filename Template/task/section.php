@@ -26,20 +26,25 @@ $taskParams = ['plugin' => 'Deploy', 'task_id' => (int) $task['id']];
             'plugin' => 'Deploy', 'project_id' => (int) $task['project_id'],
         ]) ?></p>
     <?php elseif ($deploy['showTargets']): ?>
-        <table class="deploy-task-targets">
-            <thead>
-                <tr><th scope="col"><?= t('Target') ?></th><th scope="col"><?= t('Actions') ?></th></tr>
+        <table class="deploy-task-targets deploy-table" role="table">
+            <thead role="rowgroup">
+                <tr role="row">
+                    <th scope="col" role="columnheader"><?= t('Target') ?></th>
+                    <th scope="col" role="columnheader"><?= t('Actions') ?></th>
+                </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
                 <?php foreach ($deploy['targets'] as $target): ?>
-                    <tr>
-                        <td>
+                    <tr role="row">
+                        <td role="cell">
+                            <span class="deploy-cell-label" aria-hidden="true" data-deploy-label="<?= $this->text->e(t('Target')) ?>"></span>
                             <?= $this->text->e($target['label']) ?>
                             <?php if ($target['protected']): ?>
-                                <small><?= t('needs approval') ?></small>
+                                <?= $this->render('Deploy:layout/status', ['status' => 'protected', 'label' => t('needs approval')]) ?>
                             <?php endif ?>
                         </td>
-                        <td>
+                        <td role="cell">
+                            <span class="deploy-cell-label" aria-hidden="true" data-deploy-label="<?= $this->text->e(t('Actions')) ?>"></span>
                             <form method="post" action="<?= $this->url->href('DeployTaskController', 'run', $taskParams) ?>">
                                 <?= $this->form->csrf() ?>
                                 <input type="hidden" name="target_id" value="<?= $target['id'] ?>">
