@@ -9,7 +9,7 @@ use Kanboard\Plugin\Deploy\Model\Access;
 use Kanboard\Plugin\Deploy\Model\ConnectionChecker;
 use Kanboard\Plugin\Deploy\Model\SetupChecks;
 
-final class SettingsController extends BaseDeployController
+final class DeploySettingsController extends BaseDeployController
 {
     public function index(): void
     {
@@ -145,6 +145,6 @@ final class SettingsController extends BaseDeployController
 
     private function redirectToSettings(): void
     {
-        $this->response->redirect($this->helper->url->to('SettingsController', 'index', ['plugin' => 'Deploy']));
+        $this->response->redirect($this->helper->url->to('DeploySettingsController', 'index', ['plugin' => 'Deploy']));
     }
 }

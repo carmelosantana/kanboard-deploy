@@ -14,7 +14,7 @@ class TaskNotes
     public function approvalUrl(int $requestId): string
     {
         return $this->container['configModel']->get('application_url')
-            .'?controller=ApprovalController&action=show&plugin=Deploy&request_id='.$requestId;
+            .'?controller=DeployApprovalController&action=show&plugin=Deploy&request_id='.$requestId;
     }
 
     public function requested(int $taskId, int $actorId, int $id, string $action, string $label): void

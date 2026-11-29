@@ -117,7 +117,7 @@ final class RequestServiceTest extends Base
         $this->protectTarget();
         $result = $this->runRequest($redeploy);
         $id = $result['request_id'];
-        $url = 'https://board.example.test/?controller=ApprovalController&action=show&plugin=Deploy&request_id='.$id;
+        $url = 'https://board.example.test/?controller=DeployApprovalController&action=show&plugin=Deploy&request_id='.$id;
         $this->assertSame([
             'request_id' => $id, 'status' => 'pending_approval', 'approve_url' => $url, 'expires_at' => 1764086400,
         ], $result);

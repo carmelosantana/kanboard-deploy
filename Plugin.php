@@ -84,7 +84,7 @@ class Plugin extends Base
     private function registerPages(): void
     {
         $routes = [
-            'SettingsController' => [
+            'DeploySettingsController' => [
                 'index' => 'deploy/settings',
                 'save' => 'deploy/settings/connections/save',
                 'check' => 'deploy/settings/connections/:connection_id/check',
@@ -115,7 +115,7 @@ class Plugin extends Base
         }
         if (isset($this->container['applicationAccessMap'])) {
             foreach ($routes as $controller => $actions) {
-                $role = $controller === 'SettingsController' ? Role::APP_ADMIN : Role::APP_USER;
+                $role = $controller === 'DeploySettingsController' ? Role::APP_ADMIN : Role::APP_USER;
                 $this->applicationAccessMap->add($controller, array_keys($actions), $role);
             }
             $this->applicationAccessMap->add('DeployApprovalController', ['show', 'approve'], Role::APP_USER);

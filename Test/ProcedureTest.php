@@ -111,7 +111,7 @@ final class ProcedureTest extends Base
         $runId = $result['request_id'];
         $this->assertSame([
             'request_id' => $runId, 'status' => 'pending_approval',
-            'approve_url' => 'https://board.example.test/?controller=ApprovalController&action=show&plugin=Deploy&request_id='.$runId,
+            'approve_url' => 'https://board.example.test/?controller=DeployApprovalController&action=show&plugin=Deploy&request_id='.$runId,
             'expires_at' => self::NOW + 86400,
         ], $result);
         $this->assertSame([], $this->transport->requests);

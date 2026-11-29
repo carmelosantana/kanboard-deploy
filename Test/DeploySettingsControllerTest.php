@@ -11,7 +11,7 @@ require_once __DIR__.'/DeployHarness.php';
 require_once __DIR__.'/DeployPageTestCase.php';
 require_once __DIR__.'/FakeTransport.php';
 
-final class SettingsControllerTest extends DeployPageTestCase
+final class DeploySettingsControllerTest extends DeployPageTestCase
 {
     private const PATH = '/deploy/settings';
     private const KEY = 'test-key-0123456789abcdef';

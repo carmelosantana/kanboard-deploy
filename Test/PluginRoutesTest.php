@@ -30,10 +30,10 @@ final class PluginRoutesTest extends DeployPageTestCase
 
     public static function routes(): iterable
     {
-        yield ['deploy/settings', 'SettingsController', 'index', Role::APP_ADMIN];
-        yield ['deploy/settings/connections/save', 'SettingsController', 'save', Role::APP_ADMIN];
+        yield ['deploy/settings', 'DeploySettingsController', 'index', Role::APP_ADMIN];
+        yield ['deploy/settings/connections/save', 'DeploySettingsController', 'save', Role::APP_ADMIN];
         foreach (['check', 'share', 'unshare', 'remove'] as $action) {
-            yield ['deploy/settings/connections/3/'.$action, 'SettingsController', $action, Role::APP_ADMIN];
+            yield ['deploy/settings/connections/3/'.$action, 'DeploySettingsController', $action, Role::APP_ADMIN];
         }
         foreach (['index' => '', 'add' => '/add', 'remove' => '/2/remove', 'protect' => '/2/protect'] as $action => $suffix) {
             yield ['deploy/project/1/targets'.$suffix, 'DeployTargetController', $action, Role::APP_USER, Role::PROJECT_MANAGER];

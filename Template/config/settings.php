@@ -31,7 +31,7 @@
     <?php endforeach ?>
 
     <h4><?= t('Add a connection') ?></h4>
-    <form method="post" action="<?= $this->url->href('SettingsController', 'save', ['plugin' => 'Deploy']) ?>">
+    <form method="post" action="<?= $this->url->href('DeploySettingsController', 'save', ['plugin' => 'Deploy']) ?>">
         <?= $this->form->csrf() ?>
         <p><label><?= t('Name') ?> <input type="text" name="name" maxlength="100" required></label></p>
         <p><label><?= t('Base URL') ?> <input type="url" name="base_url" maxlength="255" required></label></p>

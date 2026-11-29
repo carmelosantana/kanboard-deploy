@@ -23,7 +23,7 @@ $availableProjects = array_diff_key($projects, $connection['shares']);
         <ul>
             <?php foreach ($sharedProjects as $projectId => $name): ?>
                 <li>
-                    <form method="post" action="<?= $this->url->href('SettingsController', 'unshare', $route) ?>">
+                    <form method="post" action="<?= $this->url->href('DeploySettingsController', 'unshare', $route) ?>">
                         <?= $this->form->csrf() ?>
                         <input type="hidden" name="project_id" value="<?= (int) $projectId ?>">
                         <?= $this->text->e($name) ?>
@@ -35,7 +35,7 @@ $availableProjects = array_diff_key($projects, $connection['shares']);
     <?php endif ?>
 
     <?php if ($availableProjects !== []): ?>
-        <form method="post" action="<?= $this->url->href('SettingsController', 'share', $route) ?>">
+        <form method="post" action="<?= $this->url->href('DeploySettingsController', 'share', $route) ?>">
             <?= $this->form->csrf() ?>
             <label>
                 <?= t('Project') ?>
@@ -50,11 +50,11 @@ $availableProjects = array_diff_key($projects, $connection['shares']);
         </form>
     <?php endif ?>
 
-    <form method="post" action="<?= $this->url->href('SettingsController', 'check', $route) ?>">
+    <form method="post" action="<?= $this->url->href('DeploySettingsController', 'check', $route) ?>">
         <?= $this->form->csrf() ?>
         <button class="btn" type="submit"><?= t('Check connection') ?></button>
     </form>
-    <form method="post" action="<?= $this->url->href('SettingsController', 'remove', $route) ?>">
+    <form method="post" action="<?= $this->url->href('DeploySettingsController', 'remove', $route) ?>">
         <?= $this->form->csrf() ?>
         <button class="btn btn-red" type="submit"><?= t('Remove connection') ?></button>
     </form>

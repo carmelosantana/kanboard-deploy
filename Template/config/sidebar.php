@@ -1,5 +1,5 @@
 <?php if ($this->user->isAdmin()): ?>
-    <li <?= $this->app->checkMenuSelection('SettingsController', '', 'Deploy') ?>>
-        <?= $this->url->link(t('Deploy'), 'SettingsController', 'index', ['plugin' => 'Deploy']) ?>
+    <li <?= $this->app->checkMenuSelection('DeploySettingsController', '', 'Deploy') ?>>
+        <?= $this->url->link(t('Deploy'), 'DeploySettingsController', 'index', ['plugin' => 'Deploy']) ?>
     </li>
 <?php endif ?>
