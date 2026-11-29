@@ -13,26 +13,27 @@ Status: pre-release, not listed
 
 ## Manual setup
 
-These steps describe the full owner setup. The Deploy settings and approval pages are planned for P2.
-
 1. Install Vault, set `VAULT_SERVER_KEY_FILE` to a path outside `DATA_DIR`, and enable Server sharing in **Settings → Vault**.
 2. Install Foreman and add its crontab line, such as `* * * * * cd /var/www/app && php cli foreman:run` with your Kanboard path. On setups that support it, you can use Foreman's page-visit fallback.
 3. In Dokploy, create a dedicated member user and grant it access only to the services this connection will deploy. Create an API key as that user with a high rate limit or no limit. **A Dokploy API key allows 10 requests per day by default.** Grant access to each new service when you map it.
 4. Store the key in the Vault entry's `password` field and share that field with Server for consumer `Deploy`. The connection uses the reference `vault://<entry_id>/password`.
 5. Set `DEPLOY_SEAL_KEY_FILE` to a path outside `DATA_DIR`.
-6. In **Settings → Deploy**, add the connection, share it with the Kanboard projects that need it, and mark production targets as `protected`. Review the shares and target protection when adding a service.
+6. As a Kanboard administrator, open **Settings → Deploy**. Add the Dokploy base URL and Vault reference, select **Check connection**, then share it with the projects that need it.
    - **`allow_private`** is set per connection and is off by default.
      - Turn it on only for a Dokploy you control on a trusted network.
      - It allows private, loopback and CGNAT addresses (`100.64.0.0/10`, used by Tailscale), and `http://` for those hosts only.
      - A public host must use `https`.
      - Link-local and metadata addresses are always blocked.
-7. Rotate the Dokploy key when needed. Create a new key and update the password in the same Vault entry so the reference stays the same.
+7. As a project manager or administrator, open **Project settings → Deploy**, load services from a shared connection, then select a service and give the target a label. Administrators can use **Protect** to require approval for production targets.
+8. Rotate the Dokploy key when needed. Create a new key and update the password in the same Vault entry so the reference stays the same.
+
+The setup checks under **Settings → Deploy** cover Vault Server sharing, Foreman, the seal key path, sodium, and the last connection checks. The connection check passes if at least one connection is healthy and shows a warning if the best result is an owner key. Administrators see a setup notice when a check fails.
 
 Dokploy API keys can stay active after their member is removed. When removing a member or retiring a key, revoke the API key in Dokploy itself. Failed builds can send app secrets to Dokploy notifications, so keep those notification channels private.
 
 ## Check a connection
 
-From the Kanboard installation directory, run the following with the ID of an existing Deploy connection.
+In **Settings → Deploy**, select **Check connection** to update the connection's status and Dokploy version. To list the services from the command line, run the following from the Kanboard installation directory with the ID of an existing connection.
 
 ```sh
 php cli deploy:check <connection_id>
@@ -42,7 +43,9 @@ A successful check prints the Dokploy version, the API user's role, and the avai
 
 ## Requests and approvals
 
-Project members can request a deploy, redeploy, or environment change for a target mapped to the task's project. Requests for unprotected targets proceed immediately. Requests for protected targets wait for approval from a human project manager for the task's project or a Kanboard administrator. The requester and agent identities are ineligible to approve. The approver must confirm their Kanboard password and supply a current 2FA code if they have enrolled in two-factor authentication.
+In the task's **Deploy** section, project members can select **Deploy**, **Redeploy**, or **Change env** for a target mapped to the project. The request list shows status and offers a live log that refreshes every five seconds while a request is queued or running.
+
+Requests for unprotected targets proceed immediately. For a protected request, open the approval page from the task comment or the API's `approve_url`. The page shows the target, action, requester, and timing, plus a masked diff for environment changes. A human project manager for the task's project or a Kanboard administrator can approve another person's request. Agent accounts are ineligible. Approval requires a local Kanboard password and a current 2FA code if the approver has enrolled in two-factor authentication.
 
 Pending requests expire after 24 hours. If the target mapping changes while a request is pending, Deploy refuses it at approval time. The requester can withdraw their own pending request. Project members can cancel an in-flight deployment without approval.
 
@@ -50,7 +53,7 @@ Deploy keeps the original request details and appends events as its status chang
 
 ## Agents and JSON-RPC
 
-Use a Kanboard user credential scoped by that user's project permissions. Deploy rejects the shared `jsonrpc` application credential with an access-denied error. Agents can submit requests through the same protected-target gate as other users. Approval is handled by the approval service in P1, with the browser form planned for P2.
+Use a Kanboard user credential scoped by that user's project permissions. Deploy rejects the shared `jsonrpc` application credential with an access-denied error. Agents can submit requests through the same protected-target gate as other users. Eligible users approve protected requests through the browser form.
 
 | Procedure | Parameters | Result or action |
 | --- | --- | --- |
@@ -64,7 +67,7 @@ Use a Kanboard user credential scoped by that user's project permissions. Deploy
 | `deployCancel` | `request_id` | Send a cancellation for an in-flight run. |
 | `deployWithdraw` | `request_id` | Withdraw your own pending request. |
 
-A protected request returns a successful result with `request_id`, `status` set to `pending_approval`, `approve_url`, and `expires_at`. The URL points to the approval page planned for P2.
+A protected request returns a successful result with `request_id`, `status` set to `pending_approval`, `approve_url`, and `expires_at`. Open `approve_url` to review the request on the approval page.
 
 | Code | Message | `data.reason` values |
 | --- | --- | --- |

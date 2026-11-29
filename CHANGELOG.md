@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### P2 user interface
+
+- Added **Settings → Deploy** for administrators to add, check, share, unshare, and remove Dokploy connections.
+- Added **Project settings → Deploy** for project managers to map and remove targets from shared connections. Administrators can set or clear target protection there.
+- Added the task's Deploy section with deploy and redeploy controls, an environment change form, request history, cancellation and withdrawal controls, and a live log.
+- Added an approval page for protected requests, linked from task comments and the API's `approve_url`. Eligible approvers confirm their Kanboard password and enter a 2FA code if enrolled.
+- Added setup checks for Vault Server sharing, Foreman, the seal key path, sodium, and connection health, with a notice for administrators when a check fails.
+
 ### P1 request path
 
 - Added request tracking with immutable request details and an append-only event log.
