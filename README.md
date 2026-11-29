@@ -52,6 +52,8 @@ Pending requests expire after 24 hours. If the target mapping changes while a re
 
 Deploy keeps the original request details and appends events as its status changes. Foreman's `deploy.follow` job runs every minute to track runs and expire pending requests. Deploy stores up to 200 scrubbed log lines when a matched run ends.
 
+Deploy hides known environment values in stored and live logs only when they exceed five characters, so use longer secrets.
+
 ## MCP tools
 
 Install McpServer 0.1.0 or newer to use Deploy's tools. Both tools are available only in the `full` profile at `/mcp`.
@@ -85,10 +87,12 @@ A protected request returns a successful result with `request_id`, `status` set 
 | --- | --- | --- |
 | `-32001` | `not_permitted` | `role`, `project`, `target`, `self_approval`, `agent`, `own_request_only`, `step_up`, `jsonrpc_app` |
 | `-32002` | `backend_unavailable` | `unauthorized`, `rate_limited`, `redirect_refused`, `http_error`, `timeout`, `unreachable`, `bad_response`, `insecure_url`, `key_unavailable`, `version_too_old`, `seal_error` |
-| `-32003` | `conflict` | `in_flight`, `stale_env`, `expired`, `wrong_state`, `mapping_changed` |
+| `-32003` | `conflict` | `in_flight`, `stale_env`, `expired`, `wrong_state`, `mapping_changed`, `pending_limit` |
 
 ## Seal key
 
 Set `DEPLOY_SEAL_KEY_FILE` in Kanboard's environment to an absolute path outside `DATA_DIR`. Deploy creates a 32-byte key file with permissions `0600` on first use in a directory with permissions `0700`. If the variable is unset, the default path is `DATA_DIR/deploy/seal.key`.
+
+Deploy requires `DEPLOY_SEAL_KEY_FILE` outside `DATA_DIR` for protected environment changes and for environment changes made while a deployment is running.
 
 Deploy uses libsodium to seal new environment values while a protected request awaits approval. The request record keeps a masked diff, and Deploy clears the sealed values when the request reaches an end state.

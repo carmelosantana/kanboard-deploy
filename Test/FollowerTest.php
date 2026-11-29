@@ -206,6 +206,27 @@ final class FollowerTest extends Base
         $this->events($id, ['requested', 'submitted', 'matched', 'finished']);
     }
 
+    public function testFinishesQueuedRequestAfterProjectDeletion(): void
+    {
+        $id = $this->queued();
+        $db = $this->container['db'];
+        $db->table('deploy_requests')->eq('id', $id)->update([
+            'sealed_values' => 'pending-fixture', 'scrub_values' => 'scrub-fixture',
+        ]);
+        $this->assertTrue($db->table('projects')->eq('id', $this->project)->remove());
+        $this->assertSame(0, $db->table('deploy_targets')->eq('id', $this->target)->count());
+
+        $this->assertSame('done', $this->tick());
+        $request = $this->request($id);
+        $this->assertSame('error', $request['status']);
+        $this->assertSame('target', $request['error_code']);
+        $this->assertNull($request['sealed_values']);
+        $this->assertNull($request['scrub_values']);
+        $this->assertSame('done', $this->tick());
+        $this->events($id, ['requested', 'submitted', 'finished']);
+        $this->assertSame([], $this->transport->requests);
+    }
+
     public static function endStates(): array
     {
         return [['done'], ['error'], ['cancelled']];
@@ -402,6 +423,23 @@ final class FollowerTest extends Base
         $log = $this->request($id)['log_tail'];
         $this->assertLessThanOrEqual(65536, strlen($log));
         $this->assertTrue($log === str_repeat($firstLine, 63).$lastLine, 'The tail must keep the latest complete lines');
+    }
+
+    public function testStoredFinalLogKeepsUtf8SuffixOfAnOversizedLastLine(): void
+    {
+        $id = $this->queued();
+        $this->transport->replies['/api/deployment.all'] = [
+            $this->remote('remote-run', $this->request($id)['title_token'], 'done'),
+        ];
+        $lastLine = str_repeat('é', 51200)."\n";
+        $this->transport->replies['/api/deployment.readLogs'] = $lastLine;
+
+        $this->assertSame('done', $this->tick());
+        $log = $this->request($id)['log_tail'];
+        $this->assertLessThanOrEqual(65536, strlen($log));
+        $this->assertNotSame('', $log);
+        $this->assertTrue(mb_check_encoding($log, 'UTF-8'));
+        $this->assertTrue($log === str_repeat('é', 32767)."\n");
     }
 
     public function testForemanHookRegistersAndRunsWithoutForeman(): void

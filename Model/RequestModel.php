@@ -92,6 +92,7 @@ final class RequestModel
             ->eq('target_id', $targetId)
             ->eq('status', 'pending_approval')
             ->eq('requested_by', $requesterId)
+            ->gt('expires_at', ($this->container['deployClock'])())
             ->count();
     }
 

@@ -91,10 +91,14 @@ function version_2($pdo): void
 
 function version_3($pdo): void
 {
-    $constraints = $pdo->query("SELECT constraint_name FROM information_schema.table_constraints
-        WHERE table_schema = current_schema() AND table_name = 'deploy_requests'
-        AND constraint_type = 'FOREIGN KEY'
-        AND constraint_name IN ('deploy_requests_task_id_fkey', 'deploy_requests_project_id_fkey')")
+    $constraints = $pdo->query("SELECT DISTINCT tc.constraint_name
+        FROM information_schema.table_constraints tc
+        JOIN information_schema.key_column_usage kcu
+          ON kcu.constraint_catalog = tc.constraint_catalog AND kcu.constraint_schema = tc.constraint_schema
+         AND kcu.constraint_name = tc.constraint_name AND kcu.table_catalog = tc.table_catalog
+         AND kcu.table_schema = tc.table_schema AND kcu.table_name = tc.table_name
+        WHERE tc.table_schema = current_schema() AND tc.table_name = 'deploy_requests'
+          AND tc.constraint_type = 'FOREIGN KEY' AND kcu.column_name IN ('task_id', 'project_id')")
         ->fetchAll(\PDO::FETCH_COLUMN);
 
     $pdo->exec('ALTER TABLE deploy_requests ADD COLUMN scrub_values BYTEA NULL');

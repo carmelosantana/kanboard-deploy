@@ -156,7 +156,10 @@ final class Follower
         $events = $this->container['deployEvents'];
         $matching = $request['remote_deployment_id'] === null;
 
-        if ($target === null || (int) $target['project_id'] !== (int) $request['project_id']) {
+        if ($target === null) {
+            return $this->finish($request, 'error', ['error_code' => 'target'], ['reason' => 'target']);
+        }
+        if ((int) $target['project_id'] !== (int) $request['project_id']) {
             throw new BackendException('target');
         }
         $connectionId = (int) $target['connection_id'];

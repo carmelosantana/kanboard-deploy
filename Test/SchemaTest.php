@@ -229,6 +229,27 @@ final class SchemaTest extends Base
         $this->assertSame(0, $db->table('deploy_events')->eq('request_id', $request)->count());
     }
 
+    public function testPostgresUpgradeDropsRenamedTaskAndProjectForeignKeys(): void
+    {
+        if (DB_DRIVER !== 'postgres') {
+            $this->markTestSkipped('Postgres migration test');
+        }
+
+        $pdo = $this->container['db']->getConnection();
+        $pdo->exec('DROP TABLE deploy_events');
+        $pdo->exec('DROP TABLE deploy_requests');
+        \Kanboard\Plugin\Deploy\Schema\version_2($pdo);
+        $pdo->exec('ALTER TABLE deploy_requests RENAME CONSTRAINT deploy_requests_task_id_fkey TO "custom task key"');
+        $pdo->exec('ALTER TABLE deploy_requests RENAME CONSTRAINT deploy_requests_project_id_fkey TO "custom project key"');
+        [, $request] = $this->insertRequestWithEvent();
+        \Kanboard\Plugin\Deploy\Schema\version_3($pdo);
+
+        $db = $this->container['db'];
+        $this->assertTrue($db->table('projects')->eq('id', $this->project)->remove());
+        $this->assertSame(1, $db->table('deploy_requests')->eq('id', $request)->count());
+        $this->assertSame(1, $db->table('deploy_events')->eq('request_id', $request)->count());
+    }
+
     private function columns(string $table): array
     {
         $pdo = $this->container['db']->getConnection();

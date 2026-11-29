@@ -283,6 +283,22 @@ final class ProcedureTest extends Base
         $this->assertNull($final['scrub_values']);
     }
 
+    public function testReplacingEnvDuringARunFailsClosedWithSealKeyUnderDataDir(): void
+    {
+        $id = $this->queued();
+        $requests = $this->container['deployRequests'];
+        $requests->transition($id, 'running', null, ['remote_deployment_id' => 'run-1']);
+        $this->container['deploySealer'] = new Sealer(new SealKeyFile(DATA_DIR.'/seal.key'));
+        $this->login('member');
+
+        $this->assertError(-32002, 'backend_unavailable', 'seal_error', 'deployEnvChange', [
+            'task_id' => $this->task, 'target_id' => $this->target, 'set' => ['OLD' => self::NEW], 'unset' => [],
+        ]);
+        $this->assertSame(['GET'], array_column($this->transport->requests, 0));
+        $this->assertSame('running', $requests->getById($id)['status']);
+        $this->assertNull($requests->getById($id)['scrub_values']);
+    }
+
     public function testPendingLimitAppliesPerRequesterOnTheTarget(): void
     {
         $this->container['deployTargets']->setProtected($this->target, true, $this->users['admin']);
@@ -303,6 +319,21 @@ final class ProcedureTest extends Base
         $this->login('member');
         $this->call('deployWithdraw', ['request_id' => $ids[0]]);
         $this->assertSame('pending_approval', $this->call('deployRun', $args)['status']);
+    }
+
+    public function testExpiredRequestsDoNotCountTowardsPendingLimitBeforeFollowerRuns(): void
+    {
+        $this->container['deployTargets']->setProtected($this->target, true, $this->users['admin']);
+        $this->login('member');
+        $args = ['task_id' => $this->task, 'target_id' => $this->target];
+        for ($index = 0; $index < 5; ++$index) {
+            $pending = $this->call('deployRun', $args);
+            $this->assertSame('pending_approval', $pending['status']);
+        }
+
+        $this->now = $pending['expires_at'];
+        $this->assertSame('pending_approval', $this->call('deployRun', $args)['status']);
+        $this->assertSame(6, $this->container['db']->table('deploy_requests')->eq('status', 'pending_approval')->count());
     }
 
     public function testEnvChangesRejectMoreThan256KiBInSetValues(): void

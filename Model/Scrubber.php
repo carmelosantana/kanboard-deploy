@@ -34,13 +34,20 @@ final class Scrubber
     public static function tail(#[\SensitiveParameter] string $log, int $tail, int $maxBytes = PHP_INT_MAX): string
     {
         $lines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $log, -1, PREG_SPLIT_NO_EMPTY);
-        $start = count($lines);
+        $end = count($lines);
+        $start = $end;
         $first = max(0, $start - $tail);
         while ($start > $first) {
-            $maxBytes -= strlen($lines[$start - 1]);
-            if ($maxBytes < 0) {
+            $line = $lines[$start - 1];
+            $length = strlen($line);
+            if ($length > $maxBytes) {
+                if ($start === $end) {
+                    // Skip any UTF-8 continuation bytes at the start of the suffix.
+                    return preg_replace('/\A[\x80-\xBF]+/', '', substr($line, $length - $maxBytes));
+                }
                 break;
             }
+            $maxBytes -= $length;
             --$start;
         }
 
