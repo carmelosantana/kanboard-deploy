@@ -33,10 +33,15 @@
     --deploy-status-border: var(--destructive-text, var(--alert-color-error, #a94442));
 }
 
+/* break-word wraps long tokens without shrinking a column's minimum width, so short words never split. */
 .deploy-table td,
 .deploy-connection dd,
 .deploy-approval dd {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+}
+
+.deploy-status {
+    white-space: nowrap;
 }
 
 .deploy-cell-label {
