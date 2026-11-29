@@ -78,6 +78,9 @@ class Plugin extends Base
         if (isset($this->container['cli'])) {
             $this->container['cli']->add(new CheckCommand($this->container));
         }
+        $this->hook->on('kit:modules', static fn (string $controller, ?string $plugin): array =>
+            $controller === 'DeploySettingsController' && $plugin === 'Deploy' ? ['settings'] : []
+        );
         $this->registerPages();
     }
 
@@ -90,6 +93,7 @@ class Plugin extends Base
                 'check' => 'deploy/settings/connections/:connection_id/check',
                 'share' => 'deploy/settings/connections/:connection_id/share',
                 'unshare' => 'deploy/settings/connections/:connection_id/unshare',
+                'confirmRemove' => 'deploy/settings/connections/:connection_id/confirm-remove',
                 'remove' => 'deploy/settings/connections/:connection_id/remove',
             ],
             'DeployTargetController' => [

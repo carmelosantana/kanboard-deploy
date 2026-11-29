@@ -37,16 +37,28 @@ final class DeploySettingsController extends BaseDeployController
         $this->requirePost($this->requireAdmin(...));
         try {
             $status = (new ConnectionChecker($this->container))->check($this->connectionId())['status'];
-            match ($status) {
-                'ok' => $this->flash->success(t('Connection check passed.')),
-                'warn_owner_key' => $this->flash->failure(t('This connection uses an owner or admin key. Use a Dokploy member key with access only to the services you deploy.')),
-                'rate_limited' => $this->flash->failure($this->reasonMessage(-32002, $status).' '.t('Dokploy rate-limited the connection check (HTTP 429).')),
-                default => $this->flash->failure($this->reasonMessage(-32002, $status)),
+            $message = match ($status) {
+                'ok' => e('Connection check passed.'),
+                'warn_owner_key' => e('This connection uses an owner or admin key. Use a Dokploy member key with access only to the services you deploy.'),
+                'rate_limited' => $this->reasonMessage(-32002, $status).' '.e('Dokploy rate-limited the connection check (HTTP 429).'),
+                default => $this->reasonMessage(-32002, $status),
             };
         } catch (InvalidArgumentException) {
-            $this->flash->failure($this->reasonMessage(-32602, null));
+            $status = null;
+            $message = $this->reasonMessage(-32602, null);
         }
 
+        $ok = $status === 'ok';
+        if ($this->request->getStringParam('format') === 'json') {
+            $this->response->json(['ok' => $ok, 'message' => $message]);
+            return;
+        }
+
+        if ($ok) {
+            $this->flash->success($message);
+        } else {
+            $this->flash->failure($message);
+        }
         $this->redirectToSettings();
     }
 
@@ -60,9 +72,33 @@ final class DeploySettingsController extends BaseDeployController
         $this->changeShare(false);
     }
 
+    public function confirmRemove(): void
+    {
+        $this->requireAdmin();
+        try {
+            $connection = $this->deployConnections->getById($this->connectionId());
+        } catch (InvalidArgumentException) {
+            $connection = null;
+        }
+
+        if ($connection === null) {
+            $this->notFound();
+            return;
+        }
+
+        $this->response->html($this->template->render('Deploy:config/remove_confirm', [
+            'connectionId' => (int) $connection['id'],
+            'name' => $connection['name'],
+        ]));
+    }
+
     public function remove(): void
     {
         $this->requirePost($this->requireAdmin(...));
+        if ($this->request->getRawValue('confirmed') !== '1') {
+            throw new AccessForbiddenException();
+        }
+
         try {
             $projects = $this->deployConnections->removeIfUnused($this->connectionId());
             if ($projects === []) {
@@ -132,7 +168,7 @@ final class DeploySettingsController extends BaseDeployController
             'connectionStatusLabel' => fn (?string $status): string => match ($status) {
                 null => e('Unchecked'),
                 'ok' => e('OK'),
-                default => e($this->reasonMessage(-32002, $status)),
+                default => $this->reasonMessage(-32002, $status),
             },
         ]));
     }
