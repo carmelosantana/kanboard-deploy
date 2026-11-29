@@ -20,7 +20,7 @@ final class PluginVersionTest extends Base
         ], $metadata['requires']);
         $this->assertSame([
             ['plugin' => 'Agents', 'min_version' => '0.5.0', 'reason' => 'agent identities never approve'],
-            ['plugin' => 'Harbor', 'min_version' => '2.0.0', 'reason' => 'tokens and theme'],
+            ['plugin' => 'Harbor', 'min_version' => '2.3.0', 'reason' => 'tokens and theme'],
             ['plugin' => 'McpServer', 'min_version' => '0.1.0', 'reason' => 'MCP tools for agents'],
         ], $metadata['recommends']);
     }

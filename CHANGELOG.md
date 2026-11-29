@@ -7,6 +7,11 @@
 - Added `deploy_read` and `deploy_write` through McpServer.
 - Deploy, redeploy, and environment change requests for protected targets return `pending_approval` with an `approve_url`. An eligible human project manager or Kanboard administrator approves the request in Kanboard. Agents cannot approve.
 
+### Settings kit
+
+- **Settings → Deploy** uses the suite's admin settings layout, and removing a connection now asks for confirmation.
+- Harbor 2.3.0 or newer is recommended for the settings layout.
+
 ### Requirements
 
 - Deploy requires PHP's sodium extension, as Vault does. The stock `kanboard/kanboard:latest` image uses PHP 8.5 and lacks sodium. Use a PHP 8.4 image with `php84-sodium` installed.
