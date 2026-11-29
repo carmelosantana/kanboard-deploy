@@ -5,7 +5,6 @@ namespace Kanboard\Plugin\Deploy\Model;
 use Closure;
 use DomainException;
 use InvalidArgumentException;
-use Kanboard\Core\Security\Role;
 use PDO;
 use PicoDb\SQLException;
 use Pimple\Container;
@@ -95,8 +94,7 @@ final class TargetModel
 
     public function setProtected(int $targetId, bool $protected, int $actorId): void
     {
-        $actor = $this->container['userModel']->getById($actorId);
-        if (($actor['role'] ?? null) !== Role::APP_ADMIN) {
+        if (!(new Access($this->container))->isAppAdmin($actorId)) {
             throw new DomainException('admin_only');
         }
 
@@ -106,6 +104,14 @@ final class TargetModel
     public function forProject(int $projectId): array
     {
         return $this->container['db']->table(self::TABLE)->eq('project_id', $projectId)->findAll();
+    }
+
+    public function getForProject(int $projectId, int $targetId): ?array
+    {
+        return $this->container['db']->table(self::TABLE)
+            ->eq('project_id', $projectId)
+            ->eq('id', $targetId)
+            ->findOne();
     }
 
     public function remove(int $targetId): void
