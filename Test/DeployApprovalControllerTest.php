@@ -346,7 +346,11 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
 
     private function request(int $id): array
     {
-        return $this->container['deployRequests']->getById($id);
+        // Postgres returns BYTEA as a stream; read it so two snapshots compare by value.
+        return array_map(
+            static fn (mixed $value): mixed => is_resource($value) ? stream_get_contents($value) : $value,
+            $this->container['deployRequests']->getById($id),
+        );
     }
 
     private function assertPending(int $id): void
