@@ -325,21 +325,25 @@ final class DeployTaskControllerTest extends DeployPageTestCase
         $this->transport->replies['/api/application.one'] = ['env' => 'LEGACY='.self::OLD_VALUE];
         $tooMany = array_map(static fn (int $i): string => 'KEY_'.$i, range(1, 100));
         foreach ([
-            [['<bad"key>'], [self::NEW_VALUE]],
-            [['TOKEN'], [self::NEW_VALUE."\r"]],
-            [['TOKEN'], [self::NEW_VALUE."\n"]],
-            [$tooMany, array_fill(0, count($tooMany), self::NEW_VALUE)],
-        ] as [$names, $values]) {
+            'invalid key' => [['<bad"key>'], [self::NEW_VALUE]],
+            'carriage return' => [['TOKEN'], [self::NEW_VALUE."\r"]],
+            'line feed' => [['TOKEN'], [self::NEW_VALUE."\n"]],
+            'too many keys' => [$tooMany, array_fill(0, count($tooMany), self::NEW_VALUE)],
+            'duplicate names' => [['TOKEN', 'TOKEN'], [self::NEW_VALUE, 'alternate-private-value']],
+            'mismatched row counts' => [['TOKEN', 'REGION', 'ZONE'], [self::NEW_VALUE, 'alternate-private-value']],
+            'scalar name' => ['TOKEN', [self::NEW_VALUE]],
+        ] as $case => [$names, $values]) {
             $this->transport->requests = [];
             [$status, $body, $redirect] = $this->page($this->envPath($target), post: [
                 'set_name' => $names, 'set_value' => $values, 'unset' => ['LEGACY'],
             ]);
-            $this->assertSame(200, $status);
+            $this->assertSame(200, $status, $case);
             $this->assertNull($redirect);
             $this->assertStringContainsString('Check the form and try again.', $body);
+            $this->assertStringNotContainsString('alternate-private-value', $body);
             $xpath = $this->xpath($body);
             $inputs = $xpath->query('//input[@name="set_name[]" and @value!=""]');
-            $this->assertSame($names, array_map(static fn ($input) => $input->getAttribute('value'), iterator_to_array($inputs)));
+            $this->assertSame((array) $names, array_map(static fn ($input) => $input->getAttribute('value'), iterator_to_array($inputs)));
             $this->assertSame(0, $xpath->query('//input[@name="set_value[]" and @value]')->length);
             $this->assertSame(1, $xpath->query('//input[@name="unset[]" and @value="LEGACY" and @checked]')->length);
             $this->assertSame([], $this->requests());
