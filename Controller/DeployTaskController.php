@@ -11,6 +11,8 @@ use Kanboard\Plugin\Deploy\Model\DeployProcedureModel;
 
 final class DeployTaskController extends BaseDeployController
 {
+    private const SECTION_REFRESH_LIMIT = 5;
+
     // The task hook already supplies the task. Use the template helper's Kanboard context.
     public static function sectionData(?Base $context = null, array $task = []): array
     {
@@ -74,8 +76,37 @@ final class DeployTaskController extends BaseDeployController
             return [];
         }
 
+        $pendingRequestId = $canWrite ? (int) $this->flash->getMessage('deploy_pending_'.$taskId) : 0;
+        $requestIds = array_column($requests, 'id');
+        if ($pendingRequestId > 0) {
+            $requestIds[] = $pendingRequestId;
+        }
+        // Procedure summaries omit expires_at. Read the deadline without following pending approvals.
+        $expiredIds = $requestIds === [] ? [] : $this->db->table('deploy_requests')
+            ->eq('task_id', $taskId)
+            ->eq('project_id', $projectId)
+            ->in('id', $requestIds)
+            ->in('status', ['pending_approval', 'expired'])
+            ->lte('expires_at', ($this->container['deployClock'])())
+            ->findAllByColumn('id');
+        $expired = array_fill_keys($expiredIds, true);
+
+        $refreshes = 0;
         foreach ($requests as &$request) {
-            $request['can_withdraw'] = $canWrite && $access->canWithdraw($userId, $request) === null;
+            if ($refreshes < self::SECTION_REFRESH_LIMIT && in_array($request['status'], ['queued', 'running'], true)) {
+                ++$refreshes;
+                try {
+                    $request = $procedure->request($request['id']);
+                } catch (ResponseException $exception) {
+                    $this->logger->warning($exception::class);
+                }
+            }
+
+            if (isset($expired[$request['id']])) {
+                $request['status'] = 'expired';
+            }
+            $request['can_withdraw'] = $canWrite && $request['status'] === 'pending_approval'
+                && $access->canWithdraw($userId, $request) === null;
         }
         unset($request);
 
@@ -93,7 +124,7 @@ final class DeployTaskController extends BaseDeployController
             'canWrite' => $canWrite,
             'showSetup' => $showSetup,
             'showTargets' => $showTargets,
-            'pendingRequestId' => $canWrite ? (int) $this->flash->getMessage('deploy_pending_'.$taskId) : 0,
+            'pendingRequestId' => isset($expired[$pendingRequestId]) ? 0 : $pendingRequestId,
         ];
     }
 

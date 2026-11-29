@@ -28,6 +28,7 @@ final class DeployTaskControllerTest extends DeployPageTestCase
         $this->container['route']->addRoute('task/:task_id', 'TaskViewController', 'show');
         $this->transport = new FakeTransport();
         $this->container['deployBackends'] = new BackendRegistry($this->transport);
+        $this->container['deployFollowTransport'] = $this->container->protect(fn (): FakeTransport => $this->transport);
         $this->connection = $this->container['deployConnections']->create([
             'name' => 'Dokploy',
             'base_url' => 'https://deploy.example.test',
@@ -137,6 +138,7 @@ final class DeployTaskControllerTest extends DeployPageTestCase
     public function testRunQueuesDeployAndFlashesInFlightOnRetry(): void
     {
         $target = $this->target('Site', 'app-1');
+        $this->transport->replies['/api/deployment.all'] = [];
         $post = ['target_id' => (string) $target, 'redeploy' => '0'];
 
         $this->assertTaskRedirect($this->page($this->runPath(), post: $post));
@@ -149,7 +151,82 @@ final class DeployTaskControllerTest extends DeployPageTestCase
         [, $body] = $this->page($this->taskPath());
         $this->assertStringContainsString('A deploy is already running on this target.', $body);
         $this->assertCount(1, $this->requests());
-        $this->assertCount(1, $this->transport->requests);
+        $this->assertSame(['/api/application.deploy', '/api/deployment.all'], array_column($this->transport->requests, 1));
+    }
+
+    public function testOpeningTaskFollowsRunsAndThrottlesTheStillRunningRequest(): void
+    {
+        $target = $this->target('Site', 'app-1');
+        $done = $this->seed($target, 'running', fields: ['remote_deployment_id' => 'finished-run', 'refreshed_at' => null]);
+        $running = $this->seed($target, 'running', fields: ['remote_deployment_id' => 'active-run', 'refreshed_at' => null]);
+        $this->transport->replies['/api/deployment.all'] = [
+            ['deploymentId' => 'finished-run', 'status' => 'done', 'createdAt' => '2025-11-24T16:00:00Z'],
+            ['deploymentId' => 'active-run', 'status' => 'running', 'createdAt' => '2025-11-24T16:00:00Z'],
+        ];
+        $this->transport->replies['/api/application.one'] = ['env' => 'TOKEN='.self::OLD_VALUE];
+        $this->transport->replies['/api/deployment.readLogs'] = self::OLD_VALUE;
+
+        [$status, $body] = $this->page($this->taskPath());
+        $this->assertSame(200, $status);
+        $this->assertSame(1, $this->xpath($body)->query('//section[@id="deploy"]//tr[td[.="#'.$done.'"] and td[.="done"]]')->length);
+        $this->assertStringNotContainsString($this->requestPath($done, 'cancel'), $body);
+        $this->assertStringContainsString($this->requestPath($running, 'cancel'), $body);
+        $this->assertSame([
+            '/api/deployment.all', '/api/deployment.all', '/api/application.one', '/api/deployment.readLogs',
+        ], array_column($this->transport->requests, 1));
+
+        $this->assertSame(200, $this->page($this->taskPath())[0]);
+        $this->assertCount(4, $this->transport->requests);
+    }
+
+    public function testTaskPageRefreshesOnlyTheFiveNewestInFlightRequests(): void
+    {
+        $target = $this->target('Site', 'app-1');
+        for ($i = 0; $i < 7; ++$i) {
+            $this->seed($target, 'queued', fields: ['refreshed_at' => null, 'title_token' => 'queued-'.$i]);
+        }
+        $this->seed($target, 'done', fields: ['refreshed_at' => null]);
+        $this->transport->replies['/api/deployment.all'] = [];
+
+        $this->assertSame(200, $this->page($this->taskPath())[0]);
+        $this->assertCount(5, $this->transport->requests);
+        $this->assertSame([null, null, ...array_fill(0, 5, 1764000000), null], array_column($this->requests(), 'refreshed_at'));
+    }
+
+    public function testBackendFailureKeepsTheStoredStatusWithoutAFlashError(): void
+    {
+        $target = $this->target('Site', 'app-1');
+        $id = $this->seed($target, 'running', fields: ['remote_deployment_id' => 'active-run', 'refreshed_at' => null]);
+        $this->transport->replies['/api/deployment.all'] = 'bad response';
+
+        [$status, $body] = $this->page($this->taskPath());
+        $this->assertSame(200, $status);
+        $this->assertSame(1, $this->xpath($body)->query('//section[@id="deploy"]//tr[td[.="#'.$id.'"] and td[.="running"]]')->length);
+        $this->assertStringContainsString($this->requestPath($id, 'cancel'), $body);
+        $this->assertStringNotContainsString('bad_response', $body);
+        $this->assertStringNotContainsString('Something went wrong.', $body);
+        $this->assertSame(['/api/deployment.all'], array_column($this->transport->requests, 1));
+    }
+
+    public function testExpiredApprovalIsDisplayOnlyAndHidesBothApprovalLinks(): void
+    {
+        $target = $this->target('Production', 'app-1', true);
+        $this->assertTaskRedirect($this->page($this->runPath(), post: ['target_id' => (string) $target]));
+        $expired = (int) $this->requests()[0]['id'];
+        $this->container['db']->table('deploy_requests')->eq('id', $expired)->update(['expires_at' => 1764000000]);
+        $live = $this->seed($target, 'pending_approval', fields: ['expires_at' => 1764000001]);
+        $before = $this->requests();
+
+        [$status, $body] = $this->page($this->taskPath());
+        $this->assertSame(200, $status);
+        $xpath = $this->xpath($body);
+        $this->assertSame(1, $xpath->query('//section[@id="deploy"]//tr[td[.="#'.$expired.'"] and td[.="expired"]]')->length);
+        $this->assertSame(0, $xpath->query('//section[@id="deploy"]//a[contains(@href, "request_id='.$expired.'")]')->length);
+        $this->assertStringNotContainsString($this->requestPath($expired, 'withdraw'), $body);
+        $this->assertStringContainsString($this->requestPath($live, 'withdraw'), $body);
+        $this->assertApprovalLink($xpath, $live);
+        $this->assertSame($before, $this->requests());
+        $this->assertSame([], $this->transport->requests);
     }
 
     public function testProtectedRedeployFlashesApprovalLinkWithoutContactingDokploy(): void
@@ -256,6 +333,7 @@ final class DeployTaskControllerTest extends DeployPageTestCase
             'via' => 'web',
             'status' => $status,
             'created_at' => 1763999800,
+            'refreshed_at' => 1764000000,
         ]);
     }
 
