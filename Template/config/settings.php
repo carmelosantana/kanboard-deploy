@@ -72,21 +72,16 @@ $statusLabels = ['ok' => t('OK'), 'warn' => t('Warning'), 'fail' => t('Failed')]
                     </div>
                 </div>
 
-                <div data-slot="setting" data-kind="secret" data-width="lg">
+                <div data-slot="setting" data-width="lg">
                     <?= $this->form->label(t('Vault reference'), 'vault_ref') ?>
                     <p class="form-help" data-part="desc" id="deploy-vault-ref-desc">
                         <?= t('Enter the reference to the Vault password field shared with Server for Deploy, such as vault://42/password.') ?>
                     </p>
                     <div data-part="control">
-                        <div data-slot="secret" data-state="empty">
-                            <div data-part="entry">
-                                <?= $this->form->password('vault_ref', [], [], [
-                                    'required', 'maxlength="160"', 'placeholder="vault://42/password"',
-                                    'autocomplete="off"', 'aria-describedby="deploy-vault-ref-desc"',
-                                ]) ?>
-                                <button class="btn" type="button" data-action="reveal" aria-controls="form-vault_ref" aria-pressed="false"><?= t('Show') ?></button>
-                            </div>
-                        </div>
+                        <?= $this->form->text('vault_ref', [], [], [
+                            'required', 'maxlength="160"', 'placeholder="vault://42/password"',
+                            'autocomplete="off"', 'aria-describedby="deploy-vault-ref-desc"',
+                        ]) ?>
                         <p data-part="error" hidden></p>
                     </div>
                 </div>
@@ -106,7 +101,7 @@ $statusLabels = ['ok' => t('OK'), 'warn' => t('Warning'), 'fail' => t('Failed')]
 
         <div class="form-actions" data-slot="save-bar">
             <span data-part="state" role="status"><?= t('All changes saved') ?></span>
-            <button class="btn" type="reset" data-action="discard"><?= t('Discard') ?></button>
+            <button class="btn" type="button" data-action="discard"><?= t('Discard') ?></button>
             <button class="btn btn-blue" type="submit"><?= t('Save') ?></button>
         </div>
     </form>

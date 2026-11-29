@@ -4,7 +4,7 @@
 
 <div class="confirm">
     <p class="alert alert-info">
-        <?= t('Remove the connection “%s”? Deployments using this connection will stop.', $name) ?>
+        <?= t('Remove the connection “%s”? Projects can no longer add targets with it.', $name) ?>
     </p>
     <form method="post" action="<?= $this->url->href('DeploySettingsController', 'remove', ['plugin' => 'Deploy', 'connection_id' => $connectionId]) ?>">
         <?= $this->form->csrf() ?>

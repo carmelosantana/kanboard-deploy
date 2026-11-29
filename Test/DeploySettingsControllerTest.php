@@ -119,6 +119,9 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $this->container['deployBackends'] = new BackendRegistry($transport);
 
         $this->assertRedirect($this->page($this->action($id, 'check'), []));
+        [, $body] = $this->page(self::PATH);
+        $this->assertStringContainsString($message, $body);
+
         [$status, $json, $redirect] = $this->page($this->action($id, 'check').'?format=json', []);
         $this->assertSame(200, $status);
         $this->assertNull($redirect);
@@ -130,8 +133,6 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $row = $this->container['deployConnections']->getById($id);
         $this->assertSame($outcome, $row['last_check_status']);
         $this->assertSame(1764000000, (int) $row['last_check_at']);
-        [, $body] = $this->page(self::PATH);
-        $this->assertStringContainsString($message, $body);
     }
 
     public static function checkOutcomes(): iterable
@@ -161,6 +162,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
     {
         $id = $this->connection();
         foreach ([
+            [$this->action($id, 'remove'), []],
             [$this->action($id, 'remove').'?confirmed=1', []],
             [$this->action($id, 'remove'), ['confirmed' => 'yes']],
         ] as [$uri, $post]) {
@@ -179,7 +181,7 @@ final class DeploySettingsControllerTest extends DeployPageTestCase
         $this->assertSame(200, $status);
         $this->assertStringContainsString('class="page-header"', $body);
         $this->assertStringContainsString('Local &lt;Dokploy&gt;', $body);
-        $this->assertStringContainsString('Deployments using this connection will stop.', $body);
+        $this->assertStringContainsString('Projects can no longer add targets with it.', $body);
         $this->assertStringContainsString('name="confirmed" value="1"', $body);
         $this->assertStringContainsString($this->action($id, 'remove'), $body);
         $this->assertNotNull($this->container['deployConnections']->getById($id));

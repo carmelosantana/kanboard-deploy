@@ -3,8 +3,7 @@
     padding-inline-start: var(--space-3, 0.75rem);
 }
 
-.deploy-status,
-.deploy-check dd {
+.deploy-status {
     display: inline-block;
     padding: 0.125em 0.6em;
     border: 1px solid var(--deploy-status-border, var(--border, var(--table-border-color, #ddd)));
@@ -35,7 +34,6 @@
 
 /* break-word wraps long tokens without shrinking a column's minimum width, so short words never split. */
 .deploy-table td,
-.deploy-connection dd,
 .deploy-approval dd {
     overflow-wrap: break-word;
 }
