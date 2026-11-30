@@ -36,7 +36,14 @@ class TaskNotes
 
     public function ended(int $taskId, int $actorId, int $id, string $status, ?string $runId): void
     {
-        $suffix = $runId === null ? '' : ", Dokploy run $runId";
+        $suffix = '';
+        if ($runId !== null) {
+            // Older records can contain backticks. Use a delimiter longer than any run of them in the ID.
+            $backticks = substr_count($runId, '`');
+            $delimiter = str_repeat('`', $backticks + 1);
+            $padding = $backticks === 0 ? '' : ' ';
+            $suffix = ", Dokploy run $delimiter$padding$runId$padding$delimiter";
+        }
         $this->write($taskId, $actorId, "Deploy: request $id $status$suffix");
     }
 

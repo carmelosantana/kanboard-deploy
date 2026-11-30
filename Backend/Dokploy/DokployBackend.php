@@ -177,6 +177,9 @@ final class DokployBackend implements BackendInterface
 
         foreach ($rows as $row) {
             $id = self::requiredString($row, 'deploymentId');
+            if (preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', $id) !== 1) {
+                throw new BackendException('bad_response');
+            }
             $title = self::optionalString($row['title'] ?? null);
             if (($field === 'title' ? $title : $id) !== $value) {
                 continue;

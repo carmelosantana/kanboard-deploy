@@ -17,6 +17,12 @@ final class Access
         return ($user['role'] ?? null) === Role::APP_ADMIN;
     }
 
+    public function canReadProject(int $userId, int $projectId): bool
+    {
+        return $this->projectRole($userId, $projectId) !== ''
+            && !empty($this->container['projectModel']->getById($projectId));
+    }
+
     public function canManageTargets(int $userId, int $projectId): ?string
     {
         return match ($this->projectRole($userId, $projectId)) {

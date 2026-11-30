@@ -393,9 +393,7 @@ final class DeployProcedureModel
 
     private function requireRead(int $userId, int $projectId): void
     {
-        // The project membership check is the same as cancellation, with viewers also allowed to read.
-        $denial = $this->access->canCancel($userId, ['project_id' => $projectId]);
-        if (($denial !== null && $denial !== 'role') || !$this->container['projectModel']->getById($projectId)) {
+        if (!$this->access->canReadProject($userId, $projectId)) {
             $this->problem(self::NOT_PERMITTED, 'project');
         }
     }

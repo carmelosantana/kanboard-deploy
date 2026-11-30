@@ -260,7 +260,7 @@ final class RequestService
             }
 
             return ['request_id' => $requestId, 'status' => 'cancelled'];
-        });
+        }, readerId: $userId);
         $this->publishNotes($notes);
 
         return $this->executionResult($result);
@@ -277,7 +277,7 @@ final class RequestService
             $this->finish($request, 'withdrawn', $userId, $notes);
 
             return ['request_id' => $requestId, 'status' => 'withdrawn'];
-        });
+        }, readerId: $userId);
         $this->publishNotes($notes);
 
         return $result;
@@ -323,24 +323,28 @@ final class RequestService
         return new DomainException($reason, self::BACKEND_UNAVAILABLE);
     }
 
-    private function withRequest(int $id, Closure $operation): mixed
+    private function withRequest(int $id, Closure $operation, ?int $readerId = null): mixed
     {
-        $requests = $this->container['deployRequests'];
-        $request = $requests->getById($id);
+        $request = $this->requestForOperation($id, $readerId);
+
+        return $this->container['deployTargets']->withLock($request['target_id'], function (?array $target) use (
+            $id, $operation, $readerId,
+        ): mixed {
+            return $operation($this->requestForOperation($id, $readerId, forUpdate: true), $target);
+        });
+    }
+
+    private function requestForOperation(int $id, ?int $readerId, bool $forUpdate = false): array
+    {
+        $request = $this->container['deployRequests']->getById($id, forUpdate: $forUpdate);
+        if ($readerId !== null && ($request === null || !$this->access->canReadProject($readerId, (int) $request['project_id']))) {
+            throw new DomainException('project', self::NOT_PERMITTED);
+        }
         if ($request === null) {
             throw new DomainException('wrong_state', self::CONFLICT);
         }
 
-        return $this->container['deployTargets']->withLock($request['target_id'], function (?array $target) use (
-            $id, $operation, $requests,
-        ): mixed {
-            $request = $requests->getById($id, forUpdate: true);
-            if ($request === null) {
-                throw new DomainException('wrong_state', self::CONFLICT);
-            }
-
-            return $operation($request, $target);
-        });
+        return $request;
     }
 
     private function snapshot(array $target): array

@@ -91,8 +91,6 @@ A protected request returns a successful result with `request_id`, `status` set 
 
 ## Seal key
 
-Set `DEPLOY_SEAL_KEY_FILE` in Kanboard's environment to an absolute path outside `DATA_DIR`. Deploy creates a 32-byte key file with permissions `0600` on first use in a directory with permissions `0700`. If the variable is unset, the default path is `DATA_DIR/deploy/seal.key`.
-
-Deploy requires `DEPLOY_SEAL_KEY_FILE` outside `DATA_DIR` for protected environment changes and for environment changes made while a deployment is running.
+Set `DEPLOY_SEAL_KEY_FILE` in Kanboard's environment to an absolute path outside `DATA_DIR`. Without this setting, protected environment changes and environment changes made while a deployment is running fail with `seal_error`. Deploy creates a 32-byte key file with permissions `0600` on first use in a directory with permissions `0700`.
 
 Deploy uses libsodium to seal new environment values while a protected request awaits approval. The request record keeps a masked diff, and Deploy clears the sealed values when the request reaches an end state.

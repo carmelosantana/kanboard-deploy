@@ -162,6 +162,28 @@ final class DokployBackendTest extends Base
         ], $transport->requests);
     }
 
+    /** @dataProvider invalidDeploymentIds */
+    public function testFindRunRejectsInvalidDeploymentIds(string $id): void
+    {
+        $transport = new FakeTransport();
+        $transport->replies['/prefix/api/deployment.all'] = [[
+            'deploymentId' => $id, 'title' => self::TOKEN, 'status' => 'running',
+            'createdAt' => '2026-11-27T18:00:00.000Z',
+        ]];
+
+        $this->expectException(BackendException::class);
+        $this->expectExceptionMessage('bad_response');
+        $this->backend($transport)->findRun(self::APP, self::TOKEN);
+    }
+
+    public static function invalidDeploymentIds(): array
+    {
+        return [
+            'too long' => [str_repeat('a', 65)],
+            'Markdown punctuation' => ['run](http://x)'],
+        ];
+    }
+
     public function testUnscopedRunMethodWasRemoved(): void
     {
         $this->assertFalse((new \ReflectionClass(BackendInterface::class))->hasMethod('run'));

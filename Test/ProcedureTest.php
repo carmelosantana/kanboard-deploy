@@ -142,6 +142,24 @@ final class ProcedureTest extends Base
         $this->assertError(-32003, 'conflict', 'wrong_state', 'deployWithdraw', ['request_id' => $id]);
     }
 
+    /** @dataProvider requestMutations */
+    public function testRequestMutationsHideMissingAndUnreadableRequests(string $method): void
+    {
+        $this->users['no_project'] = (int) $this->container['userModel']->create(['username' => 'no-project']);
+        $id = $this->seed(['status' => 'pending_approval']);
+        $ownId = $this->seed(['status' => 'pending_approval', 'requested_by' => $this->users['no_project']]);
+        $this->login('no_project');
+
+        foreach ([$id, $ownId, 999999] as $requestId) {
+            $this->assertError(-32001, 'not_permitted', 'project', $method, ['request_id' => $requestId]);
+        }
+    }
+
+    public static function requestMutations(): array
+    {
+        return [['deployWithdraw'], ['deployCancel']];
+    }
+
     public function testProtectedEnvRejectsSealKeyUnderDataDirWithoutLeavingARequest(): void
     {
         $dir = realpath(DATA_DIR).'/deploy-test-'.bin2hex(random_bytes(12));

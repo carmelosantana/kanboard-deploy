@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Deploy\Test;
 
 use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
+use Kanboard\Plugin\Deploy\Model\TaskNotes;
 use Kanboard\Plugin\Deploy\Service\Follower;
 use KanboardTests\units\Base;
 
@@ -163,7 +164,19 @@ final class FollowerTest extends Base
         $this->assertNull($row['log_tail']);
         $this->assertNotContains('/api/deployment.readLogs', array_column($this->transport->requests, 1));
         $this->events($id, ['requested', 'submitted', 'matched', 'lost_run']);
-        $this->assertSame(["Deploy: request $id error, Dokploy run remote-run"], $this->comments());
+        $this->assertSame(["Deploy: request $id error, Dokploy run `remote-run`"], $this->comments());
+    }
+
+    public function testEndedNoteRendersLegacyRunIdAsLiteralCode(): void
+    {
+        $runId = 'old`[label](http://x)';
+        $notes = new TaskNotes($this->container);
+        $notes->ended($this->task, $this->users['member'], 1, 'error', $runId);
+
+        $this->assertSame(
+            "<p>Deploy: request 1 error, Dokploy run <code>$runId</code></p>",
+            $this->container['helper']->text->markdown($this->comments()[0]),
+        );
     }
 
     /** @dataProvider endStates */
@@ -182,7 +195,7 @@ final class FollowerTest extends Base
         $this->assertSame(str_repeat("build line\n", 199)."[redacted] [redacted] short\n", $row['log_tail']);
         $events = $this->events($id, ['requested', 'submitted', 'matched', 'finished']);
         $this->assertNoSecrets([$events, $this->comments(), $this->container['db']->getLogMessages()]);
-        $this->assertSame(["Deploy: request $id $status, Dokploy run remote-run"], $this->comments());
+        $this->assertSame(["Deploy: request $id $status, Dokploy run `remote-run`"], $this->comments());
         $this->assertContains(['GET', '/api/deployment.readLogs', ['deploymentId' => 'remote-run', 'tail' => 200]],
             $this->transport->requests);
     }
