@@ -1,7 +1,7 @@
 {
     "name": "Deploy",
     "description": "Manage deployments from Kanboard.",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "author": "Carmelo Santana",
     "homepage": "https://github.com/carmelosantana/kanboard-deploy",
     "license": "MIT",

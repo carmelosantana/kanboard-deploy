@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 — 2026-11-30
+
+- Docs: the README no longer calls Deploy pre-release and unlisted; it is listed in the ModMenu directory.
+
 ## 1.0.0 — 2026-11-30
 
 ### P3 MCP tools

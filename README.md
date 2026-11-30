@@ -2,7 +2,7 @@
 
 A Kanboard plugin for managing deployments to Dokploy. Deploy checks connections, maps Dokploy services to Kanboard projects, and tracks deploy, redeploy, and environment change requests from tasks.
 
-Status: pre-release, not listed
+Released and listed in the ModMenu plugin directory. Install it from the **Browse** tab under **Settings → ModMenu**, or download the release zip from GitHub.
 
 ## Requirements
 
