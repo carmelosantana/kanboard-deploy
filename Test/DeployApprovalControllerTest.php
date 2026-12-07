@@ -2,13 +2,12 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
-use Base32\Base32;
 use DOMDocument;
 use DOMXPath;
 use Kanboard\Core\Http\Response;
+use Kanboard\Core\Security\Totp;
 use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\EnvDiff;
-use Otp\Otp;
 use ReflectionProperty;
 
 require_once __DIR__.'/DeployHarness.php';
@@ -147,7 +146,8 @@ final class DeployApprovalControllerTest extends DeployPageTestCase
         $this->page($id, 'approve', post: ['password' => self::PASSWORD]);
         $this->assertPending($id);
 
-        $otp = (new Otp())->totp(Base32::decode(self::OTP_SECRET));
+        $totp = new Totp();
+        $otp = $totp->hotp($totp->base32Decode(self::OTP_SECRET), intdiv(time(), Totp::PERIOD));
         [$status, , $redirect, $success] = $this->page($id, 'approve', post: ['password' => self::PASSWORD, 'otp' => $otp]);
         $this->assertSame(302, $status);
         $this->assertSame('/task/'.$this->task, parse_url($redirect, PHP_URL_PATH));
