@@ -2,8 +2,8 @@
 
 namespace Kanboard\Plugin\Deploy\Test;
 
-use Base32\Base32;
 use DomainException;
+use Kanboard\Core\Security\Totp;
 use Kanboard\Model\CommentModel;
 use Kanboard\Model\UserLockingModel;
 use Psr\Log\LoggerInterface;
@@ -11,7 +11,6 @@ use Kanboard\Plugin\Deploy\Backend\BackendRegistry;
 use Kanboard\Plugin\Deploy\Model\SealKeyFile;
 use Kanboard\Plugin\Deploy\Model\Sealer;
 use KanboardTests\units\Base;
-use Otp\Otp;
 use PDO;
 
 require_once __DIR__.'/DeployHarness.php';
@@ -131,14 +130,14 @@ final class ApprovalServiceTest extends Base
             'id' => $this->users['manager'], 'twofactor_activated' => 1, 'twofactor_secret' => self::OTP_SECRET,
         ]);
         $id = $this->pendingDeploy();
-        $totp = new Otp();
-        $secret = Base32::decode(self::OTP_SECRET);
-        $period = intdiv(time(), 30);
-        $prefix = substr($totp->totp($secret, $period), 0, -1);
+        $totp = new Totp();
+        $secret = $totp->base32Decode(self::OTP_SECRET);
+        $period = intdiv(time(), Totp::PERIOD);
+        $prefix = substr($totp->hotp($secret, $period), 0, -1);
         $digits = '0123456789';
         // Exclude accepted codes in the current window and across the next rollover.
         for ($offset = -1; $offset <= 2; ++$offset) {
-            $code = $totp->totp($secret, $period + $offset);
+            $code = $totp->hotp($secret, $period + $offset);
             if (str_starts_with($code, $prefix)) {
                 $digits = str_replace($code[5], '', $digits);
             }
@@ -150,7 +149,7 @@ final class ApprovalServiceTest extends Base
         $locking = $this->container['userLockingModel'];
         $this->assertSame(1, $locking->getFailedLogin('manager'));
 
-        $otp = $totp->totp($secret);
+        $otp = $totp->hotp($secret, $period);
         $this->assertSame('queued', $this->approve($id, otp: $otp)['status']);
         $this->assertSame(0, $locking->getFailedLogin('manager'));
         $this->assertSame(['/api/application.deploy'], $this->calls());
