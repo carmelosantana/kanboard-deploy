@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 — 2026-12-11
+
+- The setup notice is a slim strip, readable in dark themes, shown to administrators only, on Settings and Deploy's own project pages.
+
 ## 1.0.1 — 2026-11-30
 
 - Docs: the README no longer calls Deploy pre-release and unlisted; it is listed in the ModMenu directory.

@@ -12,7 +12,7 @@ final class PluginVersionTest extends Base
         $plugin = new Plugin($this->container);
         $metadata = json_decode(file_get_contents(__DIR__.'/../plugin.json'), true, 512, JSON_THROW_ON_ERROR);
 
-        $this->assertSame('1.0.1', $plugin->getPluginVersion());
+        $this->assertSame('1.0.2', $plugin->getPluginVersion());
         $this->assertSame($plugin->getPluginVersion(), $metadata['version']);
         $this->assertSame([
             ['plugin' => 'Vault', 'min_version' => '1.1.0', 'reason' => 'holds the Dokploy API key'],
