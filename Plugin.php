@@ -137,42 +137,70 @@ class Plugin extends Base
         $this->hook->on('template:config:sidebar', ['template' => 'Deploy:config/sidebar']);
         $this->hook->on('template:project:sidebar', ['template' => 'Deploy:project/sidebar']);
         $this->hook->on('template:task:show:before-subtasks', ['template' => 'Deploy:task/section']);
+        // The notice is for admins, and only where they can act on it: the settings area and
+        // Deploy's own project pages. The settings page itself lists every check.
+        $route = $this->currentRoute();
+        $deployControllers = [...array_keys($routes), 'DeployApprovalController'];
+        $noticePage = $this->isNoticePage($route, $deployControllers);
         $this->hook->on('template:layout:top', [
             'template' => 'Deploy:layout/setup_notice',
             'callable' => fn (): array => [
-                'deployChecks' => $this->userSession->isAdmin() ? (new SetupChecks($this->container))->all() : [],
+                'deployChecks' => $noticePage && $this->userSession->isAdmin()
+                    ? (new SetupChecks($this->container))->all()
+                    : [],
             ],
         ]);
 
-        if ($this->isDeployPage([...array_keys($routes), 'DeployApprovalController'])) {
+        if ($noticePage || $this->isDeployPage($route, $deployControllers)) {
             $this->hook->on('template:layout:css', ['template' => 'plugins/Deploy/Assets/css/deploy.css']);
+        }
+        if ($this->isDeployPage($route, $deployControllers)) {
             $this->hook->on('template:layout:js', ['template' => 'plugins/Deploy/Assets/js/deploy.js']);
         }
     }
 
-    private function isDeployPage(array $deployControllers): bool
+    /** @return array{controller: string, action: string, plugin: string}|null */
+    private function currentRoute(): ?array
     {
         if (! isset($this->container['request'], $this->container['route'], $this->container['router'])) {
-            return false;
+            return null;
         }
 
         // Plugin initialization runs before Kanboard dispatches the request.
         $controller = $this->request->getStringParam('controller');
-        if ($controller === '') {
-            $route = $this->route->findRoute($this->router->getPath());
-        } else {
-            $route = [
+        $route = $controller === ''
+            ? $this->route->findRoute($this->router->getPath())
+            : [
                 'controller' => $controller,
                 'action' => $this->request->getStringParam('action', Router::DEFAULT_METHOD),
                 'plugin' => $this->request->getStringParam('plugin'),
             ];
-        }
 
-        return (ucfirst($route['plugin']) === 'Deploy'
-                && in_array(ucfirst($route['controller']), $deployControllers, true))
+        return [
+            'controller' => ucfirst((string) $route['controller']),
+            'action' => (string) $route['action'],
+            'plugin' => ucfirst((string) $route['plugin']),
+        ];
+    }
+
+    private function isDeployPage(?array $route, array $deployControllers): bool
+    {
+        return $route !== null && (
+            ($route['plugin'] === 'Deploy' && in_array($route['controller'], $deployControllers, true))
             || ($route['plugin'] === ''
-                && in_array($route['controller'], ['TaskViewController', 'taskViewController'], true)
-                && in_array($route['action'], ['', 'show'], true));
+                && $route['controller'] === 'TaskViewController'
+                && in_array($route['action'], ['', 'show'], true))
+        );
+    }
+
+    private function isNoticePage(?array $route, array $deployControllers): bool
+    {
+        return $route !== null && (
+            ($route['plugin'] === '' && $route['controller'] === 'ConfigController')
+            || ($route['plugin'] === 'Deploy'
+                && $route['controller'] !== 'DeploySettingsController'
+                && in_array($route['controller'], $deployControllers, true))
+        );
     }
 
     public function getPluginName(): string
@@ -187,7 +215,7 @@ class Plugin extends Base
 
     public function getPluginVersion(): string
     {
-        return '1.0.1';
+        return '1.0.2';
     }
 
     public function getPluginAuthor(): string

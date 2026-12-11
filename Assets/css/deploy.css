@@ -1,6 +1,30 @@
-.deploy-setup-notice {
-    border-inline-start: 0.25rem solid var(--destructive, var(--alert-border-color-error, #a94442));
-    padding-inline-start: var(--space-3, 0.75rem);
+/* A slim strip above the page header, for admins on the settings area and Deploy pages. */
+.alert.deploy-setup-notice {
+    --deploy-notice-tone: var(--destructive-text, var(--destructive, var(--alert-border-color-error, #a94442)));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.125rem var(--space-2, 0.5rem);
+    min-height: 2rem;
+    margin: 0;
+    padding: 0.375rem var(--space-4, 1rem);
+    border: 0;
+    border-radius: 0;
+    background-color: color-mix(in srgb, var(--deploy-notice-tone) 12%, var(--background, #fff));
+    color: var(--foreground, var(--color-primary, #333));
+    font-size: 0.8125rem;
+    line-height: 1.4;
+}
+
+.deploy-setup-notice > .fa {
+    color: var(--deploy-notice-tone);
+}
+
+.deploy-setup-notice > a {
+    color: inherit;
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
 }
 
 .deploy-status {
@@ -8,10 +32,10 @@
     padding: 0.125em 0.6em;
     border: 1px solid var(--deploy-status-border, var(--border, var(--table-border-color, #ddd)));
     border-radius: 9999px;
-    background-color: var(--muted, var(--table-nth-background-color, #f5f5f5));
+    background-color: var(--secondary, var(--table-nth-background-color, #f5f5f5));
     color: var(--foreground, var(--color-primary, #333));
-    font-size: 0.875em;
-    font-weight: 600;
+    font-size: 0.8125rem;
+    font-weight: 500;
 }
 
 .deploy-status--ok,
