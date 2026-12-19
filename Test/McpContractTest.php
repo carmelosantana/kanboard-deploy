@@ -5,9 +5,16 @@ use KanboardTests\units\Base;
 
 class McpContractTest extends Base
 {
+    /** Release zips leave docs/ out, so a manifest there never reaches an installed plugin. */
+    public function testManifestShipsInThePluginRoot(): void
+    {
+        $this->assertFileExists(__DIR__.'/../mcp-tools.json');
+        $this->assertFileDoesNotExist(__DIR__.'/../docs/mcp-tools.json');
+    }
+
     public function testManifestMatchesDeployProcedures(): void
     {
-        $path = __DIR__.'/../docs/mcp-tools.json';
+        $path = __DIR__.'/../mcp-tools.json';
         $this->assertFileExists($path);
         $json = file_get_contents($path);
         foreach (['vault://', 'API_KEY', 'http'] as $forbidden) {
