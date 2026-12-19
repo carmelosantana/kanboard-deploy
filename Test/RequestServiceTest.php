@@ -48,14 +48,19 @@ final class RequestServiceTest extends Base
         $this->transport = new FakeTransport();
         $this->transport->replies['/api/application.one'] = ['env' => $this->currentEnv()];
         $this->container['deployBackends'] = new BackendRegistry($this->transport);
-        $this->keySource = new class {
+        $this->keySource = new class ($this->container['db']->getConnection()) {
             public array $reads = [];
             public bool $unavailable = false;
+
+            public function __construct(private readonly \PDO $pdo)
+            {
+            }
 
             public function key(string $ref, string $jobRef): string
             {
                 $this->reads[] = [$ref, $jobRef];
-                if ($this->unavailable) {
+                // Vault cannot read inside a transaction.
+                if ($this->unavailable || $this->pdo->inTransaction()) {
                     throw new KeyUnavailable('vault_error');
                 }
                 return 'test-key-0123456789abcdef';
@@ -443,16 +448,19 @@ final class RequestServiceTest extends Base
         $this->captureWarnings($warnings);
 
         $pdo = $this->container['db']->getConnection();
-        $pdo->beginTransaction();
-        try {
-            $this->approveForExecution($id);
-            $result = $this->service()->execute($id, $this->users['manager']);
-            $this->assertSame(['request_id' => $id, 'status' => 'done'], $result);
-            $this->assertSame($comments, $this->comments());
-            $this->assertSame([['warning', 'task_notes_deferred_without_callback', []]], $warnings);
-        } finally {
-            $pdo->rollBack();
-        }
+        // Whoever opens the transaction holds the key first, as ApprovalService does.
+        $this->container['deployHeldKeys']->hold('vault://1/key', 'deploy:run', function () use ($pdo, $id, $comments, &$warnings): void {
+            $pdo->beginTransaction();
+            try {
+                $this->approveForExecution($id);
+                $result = $this->service()->execute($id, $this->users['manager']);
+                $this->assertSame(['request_id' => $id, 'status' => 'done'], $result);
+                $this->assertSame($comments, $this->comments());
+                $this->assertSame([['warning', 'task_notes_deferred_without_callback', []]], $warnings);
+            } finally {
+                $pdo->rollBack();
+            }
+        });
     }
 
     public function testEndedNoteFailureLeavesTheSuccessfulEnvWriteCommitted(): void

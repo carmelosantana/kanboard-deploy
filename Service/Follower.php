@@ -37,7 +37,7 @@ final class Follower
         $clock = $this->container['deployClock'];
         $pdo = $this->container['db']->getConnection();
         $statement = $pdo->prepare(
-            "SELECT id, target_id FROM deploy_requests WHERE id > ? AND (
+            "SELECT id, target_id, status FROM deploy_requests WHERE id > ? AND (
                 status IN ('queued', 'running') OR (status = 'pending_approval' AND expires_at <= ?)
             ) ORDER BY id LIMIT ".self::BATCH_SIZE,
         );
@@ -53,6 +53,13 @@ final class Follower
             $id = (int) $candidate['id'];
             $targetId = (int) $candidate['target_id'];
             try {
+                if ($candidate['status'] !== 'pending_approval') {
+                    // Read each connection's key once a tick, before the lock opens a transaction.
+                    $connectionId = $this->container['db']->table('deploy_targets')->eq('id', $targetId)->findOneColumn('connection_id');
+                    if ($connectionId) {
+                        $connections[(int) $connectionId] ??= $this->connect((int) $connectionId);
+                    }
+                }
                 $outcome = $this->container['deployTargets']->withLock(
                     $targetId,
                     function (?array $target) use ($id, $deadline, &$connections): Closure|false|null {
@@ -246,7 +253,7 @@ final class Follower
         }
 
         try {
-            $key = $this->container['deployKeySource']->key($connection['vault_ref'], 'deploy:follow');
+            $key = $this->container['deployHeldKeys']->key($connection['vault_ref'], 'deploy:follow');
             $transport = ($this->container['deployFollowTransport'])($connection);
             $backend = (new BackendRegistry($this->memoizeDeployments($transport)))
                 ->get($connection['backend'], $connection, $key);

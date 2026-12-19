@@ -134,9 +134,22 @@ final class TargetModel
         });
     }
 
-    public function withLock(int $targetId, Closure $operation): mixed
+    /**
+     * Runs the operation in a transaction that locks the target. An operation that needs the Dokploy key must name its
+     * Vault job ref: the key is read before the transaction opens, so check the caller's access first.
+     */
+    public function withLock(int $targetId, Closure $operation, ?string $keyJobRef = null): mixed
     {
         $pdo = $this->container['db']->getConnection();
+        if ($keyJobRef !== null && !$pdo->inTransaction()) {
+            $ref = $this->container['db']->table('deploy_connections')
+                ->join(self::TABLE, 'connection_id', 'id')
+                ->eq(self::TABLE.'.id', $targetId)
+                ->findOneColumn('deploy_connections.vault_ref');
+            if (is_string($ref)) {
+                return $this->container['deployHeldKeys']->hold($ref, $keyJobRef, fn (): mixed => $this->withLock($targetId, $operation));
+            }
+        }
         $ownsTransaction = !$pdo->inTransaction();
         if ($ownsTransaction) {
             $pdo->beginTransaction();

@@ -36,10 +36,15 @@ final class ApprovalService
         }
 
         $requests = $this->container['deployRequests'];
-        $targetId = $requests->getById($requestId)['target_id'] ?? null;
+        $stored = $requests->getById($requestId);
+        $targetId = $stored['target_id'] ?? null;
         if ($targetId === null) {
             throw new DomainException('wrong_state', self::CONFLICT);
         }
+        // The lock below decides. This only keeps a refused approval from reading the Dokploy key.
+        $mayRun = $stored['status'] === 'pending_approval' && $this->access->canApprove($approverId, $stored) === null
+            && (int) $stored['expires_at'] > ($this->container['deployClock'])()
+            && $this->container['deployRequestService']->mappingHolds($stored);
 
         $approvalNote = $executionNotes = null;
         $recordStepUp = null;
@@ -111,7 +116,7 @@ final class ApprovalService
         };
 
         try {
-            $result = $this->container['deployTargets']->withLock($targetId, $approve);
+            $result = $this->container['deployTargets']->withLock($targetId, $approve, $mayRun ? 'deploy:run' : null);
         } finally {
             // Keep the step-up result even if the approval transaction rolls back.
             $recordStepUp?->__invoke();

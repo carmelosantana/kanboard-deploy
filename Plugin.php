@@ -12,6 +12,7 @@ use Kanboard\Plugin\Deploy\Console\CheckCommand;
 use Kanboard\Plugin\Deploy\Model\AgentCheck;
 use Kanboard\Plugin\Deploy\Model\ConnectionModel;
 use Kanboard\Plugin\Deploy\Model\EventLog;
+use Kanboard\Plugin\Deploy\Model\HeldKeys;
 use Kanboard\Plugin\Deploy\Model\KeySource;
 use Kanboard\Plugin\Deploy\Model\McpDeploy;
 use Kanboard\Plugin\Deploy\Model\RequestModel;
@@ -44,6 +45,9 @@ class Plugin extends Base
         }
         if (! isset($this->container['deployKeySource'])) {
             $this->container['deployKeySource'] = static fn ($container): KeySource => new KeySource($container);
+        }
+        if (! isset($this->container['deployHeldKeys'])) {
+            $this->container['deployHeldKeys'] = static fn ($container): HeldKeys => new HeldKeys($container);
         }
         if (! isset($this->container['deployConnections'])) {
             $this->container['deployConnections'] = static fn ($container): ConnectionModel => new ConnectionModel($container);

@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Deploys, environment changes, cancellations and run updates work with a real Vault. Deploy read the Dokploy key inside its own database transaction, which Vault cannot do, so each of them failed with `key_unavailable`.
 - The MCP tools now ship in the release zip. Earlier releases left the manifest out, so only a source checkout had the tools.
 - A project manager can no longer clear an administrator's protection by removing a target and adding it again. Only administrators can remove a protected target, and a service that is protected in any project starts protected when it is added.
 - Reading environment variable names needs the project member role, as the page does.

@@ -32,18 +32,19 @@ final class FollowerTest extends Base
         $this->setUpDeploy();
         $this->container['deployClock'] = $this->container->protect(fn (): int => $this->now);
         $this->transport = new FakeTransport();
-        $this->keySource = new class (self::KEY) {
+        $this->keySource = new class (self::KEY, $this->container['db']->getConnection()) {
             public array $reads = [];
             public bool $unavailable = false;
 
-            public function __construct(#[\SensitiveParameter] private readonly string $key)
+            public function __construct(#[\SensitiveParameter] private readonly string $key, private readonly \PDO $pdo)
             {
             }
 
             public function key(string $ref, string $jobRef): string
             {
                 $this->reads[] = [$ref, $jobRef];
-                if ($this->unavailable) {
+                // Vault cannot read inside a transaction.
+                if ($this->unavailable || $this->pdo->inTransaction()) {
                     throw new KeyUnavailable('vault_error');
                 }
 

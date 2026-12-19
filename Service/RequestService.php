@@ -53,9 +53,14 @@ final class RequestService
         #[\SensitiveParameter] ?array $set = null,
         array $unset = [],
     ): array {
+        $this->authorize($this->access->canRequest($userId, $taskId, $targetId));
+        $envKeys = $set === null ? null : json_encode(EnvDiff::keys($set, $unset), JSON_THROW_ON_ERROR);
+        // A protected deploy only files a request, so it needs no key yet.
+        $needsKey = $set !== null || !$this->container['db']->table('deploy_targets')
+            ->eq('id', $targetId)->eq('protected', 1)->exists();
         $notes = [];
         $result = $this->container['deployTargets']->withLock($targetId, function (?array $target) use (
-            $userId, $taskId, $targetId, $action, $set, $unset, &$notes,
+            $userId, $taskId, $targetId, $action, $set, $envKeys, &$notes,
         ): array|Throwable {
             $this->authorize($this->access->canRequest($userId, $taskId, $targetId));
             $snapshot = $this->snapshot($target);
@@ -79,7 +84,7 @@ final class RequestService
             $backend = null;
             $current = null;
             if ($set !== null) {
-                $fields['env_keys'] = json_encode(EnvDiff::keys($set, $unset), JSON_THROW_ON_ERROR);
+                $fields['env_keys'] = $envKeys;
                 try {
                     $backend = $this->backend($target);
                     $current = $backend->env($target);
@@ -111,7 +116,7 @@ final class RequestService
             }
 
             return $this->executeApproved($requests->getById($id), $target, $userId, $notes, $backend, $set, $current);
-        });
+        }, $needsKey ? 'deploy:run' : null);
 
         $this->publishNotes($notes);
 
@@ -128,6 +133,8 @@ final class RequestService
     {
         $afterCommit = null;
         $notes = [];
+        $stored = $this->requestForOperation($requestId, null);
+        $needsKey = $stored['status'] === 'approved' && $this->mappingHolds($stored);
         $result = $this->withRequest($requestId, function (#[\SensitiveParameter] array $request, ?array $target) use (
             $actorId, &$notes,
         ): array|Throwable {
@@ -153,7 +160,7 @@ final class RequestService
             }
 
             return $this->executeApproved($request, $target, $actorId, $notes);
-        });
+        }, keyJobRef: $needsKey ? 'deploy:run' : null);
 
         $afterCommit = $this->publishNotes($notes, func_num_args() === 3);
 
@@ -241,6 +248,9 @@ final class RequestService
 
     public function cancel(int $userId, int $requestId): array
     {
+        $request = $this->requestForOperation($requestId, $userId);
+        $this->authorize($this->access->canCancel($userId, $request));
+        $this->requireState($request, ['queued', 'running']);
         $notes = [];
         $result = $this->withRequest($requestId, function (#[\SensitiveParameter] array $request, ?array $target) use (
             $userId, $requestId, &$notes,
@@ -260,7 +270,7 @@ final class RequestService
             }
 
             return ['request_id' => $requestId, 'status' => 'cancelled'];
-        }, readerId: $userId);
+        }, readerId: $userId, keyJobRef: 'deploy:run');
         $this->publishNotes($notes);
 
         return $this->executionResult($result);
@@ -307,7 +317,7 @@ final class RequestService
         if ($connection === null) {
             throw new DomainException('target', self::NOT_PERMITTED);
         }
-        $key = $this->container['deployKeySource']->key($connection['vault_ref'], 'deploy:run');
+        $key = $this->container['deployHeldKeys']->key($connection['vault_ref'], 'deploy:run');
 
         return $this->container['deployBackends']->get($connection['backend'], $connection, $key);
     }
@@ -323,7 +333,7 @@ final class RequestService
         return new DomainException($reason, self::BACKEND_UNAVAILABLE);
     }
 
-    private function withRequest(int $id, Closure $operation, ?int $readerId = null): mixed
+    private function withRequest(int $id, Closure $operation, ?int $readerId = null, ?string $keyJobRef = null): mixed
     {
         $request = $this->requestForOperation($id, $readerId);
 
@@ -331,7 +341,7 @@ final class RequestService
             $id, $operation, $readerId,
         ): mixed {
             return $operation($this->requestForOperation($id, $readerId, forUpdate: true), $target);
-        });
+        }, $keyJobRef);
     }
 
     private function requestForOperation(int $id, ?int $readerId, bool $forUpdate = false): array
@@ -356,6 +366,15 @@ final class RequestService
             'protected' => (bool) $target['protected'],
             'label' => $target['label'],
         ];
+    }
+
+    /** The same check as mappingMatches, before the lock, so that a request about to be refused reads no key. */
+    public function mappingHolds(#[\SensitiveParameter] array $request): bool
+    {
+        return $this->mappingMatches(
+            (int) $request['id'],
+            $this->container['db']->table('deploy_targets')->eq('id', $request['target_id'])->findOne(),
+        );
     }
 
     public function mappingMatches(int $requestId, ?array $target): bool

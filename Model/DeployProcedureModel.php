@@ -110,7 +110,8 @@ final class DeployProcedureModel
         $requestId = $this->positiveInt($requestId);
         $request = $this->readRequest($userId, $requestId);
         if ($this->needsRefresh($request, ($this->container['deployClock'])())) {
-            $this->call(fn () => $this->refresh($requestId, (int) $request['target_id']));
+            $following = in_array($request['status'], ['queued', 'running'], true);
+            $this->call(fn () => $this->refresh($requestId, (int) $request['target_id'], $following));
             $request = $this->readRequest($userId, $requestId);
         }
 
@@ -227,7 +228,7 @@ final class DeployProcedureModel
         return $request['status'] === 'pending_approval' && $request['expires_at'] !== null && $request['expires_at'] <= $now;
     }
 
-    private function refresh(int $requestId, int $targetId): void
+    private function refresh(int $requestId, int $targetId, bool $following): void
     {
         $outcome = $this->container['deployTargets']->withLock($targetId, function (?array $target) use ($requestId): Closure|BackendException|null {
             $request = $this->container['deployRequests']->getById($requestId, forUpdate: true);
@@ -246,7 +247,7 @@ final class DeployProcedureModel
                 // Commit the attempt timestamp even when the backend is temporarily unavailable.
                 return $e;
             }
-        });
+        }, $following ? 'deploy:follow' : null);
         if ($outcome instanceof BackendException) {
             if ($outcome->reason() === 'target') {
                 $this->problem(self::NOT_PERMITTED, 'target');
@@ -324,7 +325,7 @@ final class DeployProcedureModel
                 ->execute([Scrubber::storedTail($log), $requestId]);
 
             return $log;
-        });
+        }, 'deploy:live');
         if ($outcome instanceof BackendException || $outcome instanceof ResponseException) {
             throw $outcome;
         }
@@ -405,7 +406,7 @@ final class DeployProcedureModel
 
     private function backendRead(array $connection, string $jobRef, Closure $operation): mixed
     {
-        $key = $this->container['deployKeySource']->key($connection['vault_ref'], $jobRef);
+        $key = $this->container['deployHeldKeys']->key($connection['vault_ref'], $jobRef);
         $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
 
         return $operation($backend, $key);
