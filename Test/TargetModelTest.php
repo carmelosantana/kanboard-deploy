@@ -154,6 +154,31 @@ final class TargetModelTest extends Base
         $this->assertSame(0, (int) $targets->forProject($this->project)[0]['protected']);
     }
 
+    /** A copy of the service in another project, or through another connection, would deploy without the approval. */
+    public function testProtectingAServiceProtectsEveryTargetThatMapsIt(): void
+    {
+        $targets = $this->container['deployTargets'];
+        $connections = $this->container['deployConnections'];
+        $second = $connections->create([
+            'name' => 'Same server again',
+            'base_url' => 'https://deploy.example.test',
+            'vault_ref' => 'vault://42/api-key',
+        ], $this->users['admin']);
+        $connections->share($second, $this->otherProject);
+        $mine = $this->addApplication();
+        $copy = $targets->add($this->otherProject, $second, 'application', 'app-1', 'env-1', 'Copy', $this->users['outsider']);
+        $unrelated = $targets->add($this->project, $this->connection, 'compose', 'compose-1', 'env-1', 'Workers', $this->users['manager']);
+        $protected = fn (): array => array_map('intval', $this->container['db']->table('deploy_targets')->eq('protected', 1)->asc('id')->findAllByColumn('id'));
+
+        $targets->setProtected($mine, true, $this->users['admin']);
+        $this->assertSame([$mine, $copy], $protected());
+
+        // Taking protection off is one decision about one target.
+        $targets->setProtected($copy, false, $this->users['admin']);
+        $this->assertSame([$mine], $protected());
+        $this->assertNotContains($unrelated, $protected());
+    }
+
     public function testProjectManagerCannotProtectTarget(): void
     {
         $targets = $this->container['deployTargets'];

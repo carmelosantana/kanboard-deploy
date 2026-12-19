@@ -25,7 +25,7 @@ Released and listed in the ModMenu plugin directory. Install it from the **Brows
      - It allows private, loopback and CGNAT addresses (`100.64.0.0/10`, used by Tailscale), and `http://` for those hosts only.
      - A public host must use `https`.
      - Link-local and metadata addresses are always blocked.
-7. As a project manager or administrator, open **Project settings → Deploy**, load services from a shared connection, then select a service and give the target a label. Administrators can use **Protect** to require approval for production targets. Only an administrator can remove a protected target, and a service that is protected in any project starts protected when another project adds it.
+7. As a project manager or administrator, open **Project settings → Deploy**, load services from a shared connection, then select a service and give the target a label. Administrators can use **Protect** to require approval for production targets. Only an administrator can remove a protected target, and a service that is protected in any project starts protected when another project adds it. **Protect** covers every target for the same service, in all projects. **Unprotect** changes only the one target.
 8. Rotate the Dokploy key when needed. Create a new key and update the password in the same Vault entry so the reference stays the same.
 
 The setup checks under **Settings → Deploy** cover Vault Server sharing, Foreman, the seal key path, sodium, and the last connection checks. The connection check passes if at least one connection is healthy and shows a warning if the best result is an owner key. Administrators see a setup notice when a check fails.

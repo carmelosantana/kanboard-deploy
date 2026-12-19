@@ -94,13 +94,22 @@ final class TargetModel
         throw new DomainException('service_not_found');
     }
 
+    /**
+     * Protecting covers every target that maps the same service, in any project and through any connection: one left
+     * out would deploy it without the approval. Unprotecting changes only this target.
+     */
     public function setProtected(int $targetId, bool $protected, int $actorId): void
     {
         if (!(new Access($this->container))->isAppAdmin($actorId)) {
             throw new DomainException('admin_only');
         }
 
-        $this->container['db']->table(self::TABLE)->eq('id', $targetId)->update(['protected' => (int) $protected]);
+        $table = fn () => $this->container['db']->table(self::TABLE);
+        $target = $protected ? $table()->eq('id', $targetId)->findOne() : null;
+        $targets = $target === null
+            ? $table()->eq('id', $targetId)
+            : $table()->eq('service_kind', $target['service_kind'])->eq('service_id', $target['service_id']);
+        $targets->update(['protected' => (int) $protected]);
     }
 
     public function forProject(int $projectId): array
