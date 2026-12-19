@@ -30,12 +30,7 @@ final class TargetModel
         bool $protected = false,
     ): int {
         $db = $this->container['db'];
-        $connection = $db->table('deploy_connections')
-            ->columns('deploy_connections.*')
-            ->join(self::SHARES, 'connection_id', 'id')
-            ->eq(self::SHARES.'.project_id', $projectId)
-            ->eq('deploy_connections.id', $connectionId)
-            ->findOne();
+        $connection = $this->container['deployConnections']->getForProject($projectId, $connectionId);
         if ($connection === null) {
             throw new DomainException('connection_not_shared');
         }

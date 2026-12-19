@@ -1,10 +1,34 @@
 <?php
 
 use Kanboard\Plugin\Deploy\Api\DeployProcedure;
+use Kanboard\Plugin\Deploy\Plugin;
 use KanboardTests\units\Base;
 
+/** Checks mcp-tools.json against the code behind it and the suite's MCP description rules. */
 class McpContractTest extends Base
 {
+    /** Each action and the plain words that name it in the tool description. */
+    private const TOOLS = [
+        'deploy_read' => [
+            'targets' => ['handler', 'listTargets', 'deploy targets'],
+            'requests' => ['handler', 'listRequests', 'requests'],
+            'request' => ['procedure', 'deployRequestGet', "request's status"],
+            'log' => ['procedure', 'deployLogRead', 'log'],
+            'env_keys' => ['procedure', 'deployEnvKeys', 'env var names'],
+            'connections' => ['handler', 'listConnections', 'shared connections'],
+            'services' => ['handler', 'listServices', 'services'],
+        ],
+        'deploy_write' => [
+            'run' => ['procedure', 'deployRun', 'run a deploy or redeploy'],
+            'cancel' => ['procedure', 'deployCancel', 'cancel'],
+            'withdraw' => ['procedure', 'deployWithdraw', 'withdraw'],
+            'add_target' => ['handler', 'addTarget', 'add a target'],
+        ],
+        'deploy_env' => [
+            'change' => ['handler', 'changeEnv', 'change env vars'],
+        ],
+    ];
+
     /** Release zips leave docs/ out, so a manifest there never reaches an installed plugin. */
     public function testManifestShipsInThePluginRoot(): void
     {
@@ -12,103 +36,128 @@ class McpContractTest extends Base
         $this->assertFileDoesNotExist(__DIR__.'/../docs/mcp-tools.json');
     }
 
-    public function testManifestMatchesDeployProcedures(): void
+    public function testManifestMatchesThePlugin(): void
     {
-        $path = __DIR__.'/../mcp-tools.json';
-        $this->assertFileExists($path);
-        $json = file_get_contents($path);
-        foreach (['vault://', 'API_KEY', 'http'] as $forbidden) {
-            $this->assertStringNotContainsStringIgnoringCase($forbidden, $json);
-        }
+        $manifest = self::manifest();
+        $metadata = json_decode(file_get_contents(__DIR__.'/../plugin.json'), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('Deploy', $manifest['plugin']);
+        $this->assertSame($metadata['version'], $manifest['version']);
+        $this->assertSame([
+            -32001 => ['message' => 'not_permitted', 'data' => ['reason']],
+            -32002 => ['message' => 'backend_unavailable', 'data' => ['reason']],
+            -32003 => ['message' => 'conflict', 'data' => ['reason']],
+            -32602 => ['message' => 'invalid_params', 'data' => []],
+        ], $manifest['errors']);
 
-        $manifest = json_decode($json, false, 512, JSON_THROW_ON_ERROR);
-        $metadata = json_decode(file_get_contents(__DIR__.'/../plugin.json'), false, 512, JSON_THROW_ON_ERROR);
-        $this->assertIsObject($manifest);
-        $this->assertSame('Deploy', $manifest->plugin);
-        $this->assertSame($metadata->version, $manifest->version);
-
-        $expectedTools = [
-            'deploy_read' => [
-                'description' => 'Read Deploy targets, requests, one request (its status refreshes at most every 15 seconds), a request\'s log, or a target\'s env key names. Env values are never returned.',
-                'annotations' => ['readOnlyHint' => true],
-                'actions' => [
-                    'targets' => 'deployTargetList',
-                    'requests' => 'deployRequestList',
-                    'request' => 'deployRequestGet',
-                    'log' => 'deployLogRead',
-                    'env_keys' => 'deployEnvKeys',
-                ],
-            ],
-            'deploy_write' => [
-                'description' => 'Deploy or redeploy a target, change its env vars, cancel a run, or withdraw your own pending request. On a protected target the call returns status pending_approval with an approve_url: a human project manager or admin approves it in Kanboard, and an agent can never approve. Env values you send are never returned.',
-                'annotations' => ['destructiveHint' => false, 'idempotentHint' => false],
-                'actions' => [
-                    'run' => 'deployRun',
-                    'env' => 'deployEnvChange',
-                    'cancel' => 'deployCancel',
-                    'withdraw' => 'deployWithdraw',
-                ],
-            ],
-        ];
-
-        $errorCodes = $this->assertErrorMap($manifest->errors);
-        $this->assertIsArray($manifest->tools);
-        $this->assertSameListItems(array_keys($expectedTools), array_column($manifest->tools, 'name'));
-
-        $procedure = new ReflectionClass(DeployProcedure::class);
-        $mappedMethods = [];
-        foreach ($manifest->tools as $tool) {
-            $this->assertIsObject($tool);
-            $this->assertMatchesRegularExpression('/^[A-Za-z0-9_.-]{1,128}$/D', $tool->name);
-            $this->assertFalse(property_exists($tool, 'profiles'), $tool->name);
-            $this->assertNonDestructive($tool);
-            $expectedTool = $expectedTools[$tool->name];
-            $this->assertSame($expectedTool['description'], $tool->description);
-            $this->assertIsObject($tool->annotations);
-            $annotations = get_object_vars($tool->annotations);
-            ksort($annotations);
-            $this->assertSame($expectedTool['annotations'], $annotations);
-
-            $this->assertIsArray($tool->actions);
-            $this->assertSameListItems(array_keys($expectedTool['actions']), array_column($tool->actions, 'name'));
-            foreach ($tool->actions as $action) {
-                $this->assertIsObject($action);
-                $this->assertNonDestructive($action);
-                // Match the provider's action name check across snake_case and camelCase.
-                $actionName = preg_replace('/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/', '_', $action->name);
-                $this->assertDoesNotMatchRegularExpression('/(?:^|_)(?:delete|remove|purge|clear|destroy|drop)(?:$|_)/i', $actionName);
-                $this->assertDoesNotMatchRegularExpression('/^(?:delete|remove)/i', $action->procedure);
-                $this->assertSame($expectedTool['actions'][$action->name], $action->procedure);
-                $this->assertSame($errorCodes, $action->errors);
-                foreach ($action->errors as $code) {
-                    $this->assertObjectHasProperty((string) $code, $manifest->errors);
+        $tools = $handlers = [];
+        $procedures = new ReflectionClass(DeployProcedure::class);
+        foreach ($manifest['tools'] as $tool) {
+            foreach ($tool['actions'] as $action) {
+                $kind = isset($action['handler']) ? 'handler' : 'procedure';
+                $tools[$tool['name']][$action['name']] = [$kind, $action[$kind]];
+                if ($kind === 'handler') {
+                    $handlers[] = $action['handler'];
+                    $this->assertSame([], $action['errors']);
+                    continue;
                 }
-                $this->assertParametersMatch($procedure->getMethod($action->procedure), $action->params);
-                $mappedMethods[] = $action->procedure;
+                $this->assertSame(array_keys($manifest['errors']), $action['errors']);
+                $this->assertParametersMatch($procedures->getMethod($action['procedure']), $action['params']);
             }
         }
+        $this->assertSame(array_map(static fn (array $actions): array => array_map(
+            static fn (array $action): array => array_slice($action, 0, 2), $actions,
+        ), self::TOOLS), $tools);
 
-        $publicMethods = [];
-        foreach ($procedure->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
-            if (!$method->isConstructor()) {
-                $publicMethods[] = $method->getName();
-            }
+        $offered = (new Plugin($this->container))->getMcpHandlers();
+        $this->assertEqualsCanonicalizing($handlers, array_keys($offered));
+        $this->assertContainsOnlyInstancesOf(Closure::class, $offered);
+    }
+
+    public function testOnlyTheEnvToolIsDestructiveAndNoToolTakesReadTokens(): void
+    {
+        $tools = array_column(self::manifest()['tools'], null, 'name');
+        $this->assertSame(['readOnlyHint' => true], $tools['deploy_read']['annotations']);
+        $this->assertSame(['destructiveHint' => false, 'idempotentHint' => false], $tools['deploy_write']['annotations']);
+        $this->assertSame(['destructiveHint' => true, 'idempotentHint' => false], $tools['deploy_env']['annotations']);
+        $this->assertSame(['deploy_env' => 'target_id'], array_column($tools, 'confirm', 'name'));
+        foreach ($tools as $name => $tool) {
+            // request and log write rows and comments, and every key read writes a Vault audit row.
+            $this->assertArrayNotHasKey('readTokens', $tool, $name);
+            $this->assertArrayNotHasKey('profiles', $tool, $name);
         }
-        $this->assertSameListItems($publicMethods, $mappedMethods);
     }
 
-    private function assertNonDestructive(object $declaration): void
+    /** No action approves or unprotects, and no argument reaches a connection's URL, key or Vault reference. */
+    public function testNoToolApprovesUnprotectsOrTouchesAConnection(): void
     {
-        $this->assertFalse(property_exists($declaration, 'destructive'), $declaration->name);
-        $this->assertFalse($declaration->destructiveHint ?? false, $declaration->name);
-        $this->assertFalse($declaration->annotations->destructiveHint ?? false, $declaration->name);
+        $actions = $arguments = [];
+        foreach (self::manifest()['tools'] as $tool) {
+            foreach ($tool['actions'] as $action) {
+                $actions[] = $action['name'].' '.($action['handler'] ?? $action['procedure']);
+            }
+            $arguments = [...$arguments, ...array_keys($tool['argumentSchemas'])];
+        }
+        $this->assertDoesNotMatchRegularExpression('/approv|protect|share|preview|diff|remove|delete|password|checkConnection/i', implode("\n", $actions));
+        $this->assertEqualsCanonicalizing([
+            'project_id', 'task_id', 'request_id', 'target_id', 'connection_id', 'status', 'tail', 'limit', 'offset', 'before_id',
+            'redeploy', 'service_kind', 'service_id', 'environment_id', 'label', 'set', 'unset',
+        ], array_values(array_unique($arguments)));
+        foreach (['vault', 'API_KEY', 'http', 'base_url'] as $forbidden) {
+            $this->assertStringNotContainsStringIgnoringCase($forbidden, file_get_contents(__DIR__.'/../mcp-tools.json'));
+        }
     }
 
-    private function assertParametersMatch(ReflectionMethod $method, mixed $params): void
+    public function testTextFollowsTheDescriptionRules(): void
     {
-        $this->assertIsObject($params);
-        $required = [];
-        $optional = [];
+        foreach (self::manifest()['tools'] as $tool) {
+            $name = $tool['name'];
+            $this->assertMatchesRegularExpression('/\Adeploy_[a-z]+\z/', $name);
+            $this->assertLessThanOrEqual(32, strlen($name));
+            $this->assertMatchesRegularExpression('/\ADeploy [a-z ]{1,57}\z/', $tool['title']);
+
+            $description = $tool['description'];
+            $sentences = preg_split('/(?<=\.) /', $description);
+            $this->assertGreaterThanOrEqual(200, strlen($description), $name);
+            $this->assertLessThanOrEqual(600, strlen($description), $name);
+            $this->assertGreaterThanOrEqual(2, count($sentences), $name);
+            $this->assertLessThanOrEqual(5, count($sentences), $name);
+            $this->assertLessThan(250, strlen($sentences[0]), $name);
+            $this->assertStringStartsWith('Deploy plugin: ', $description);
+            $this->assertStringNotContainsString("\u{2014}", $description);
+            $this->assertLessThanOrEqual(8, count($tool['actions']));
+            foreach (self::TOOLS[$name] as [, , $words]) {
+                $this->assertStringContainsString($words, $description, $name);
+            }
+
+            $used = [];
+            foreach ($tool['actions'] as $action) {
+                foreach (['required', 'optional'] as $need) {
+                    foreach ($action['params'][$need] as $argument) {
+                        $used[$argument][] = $action['name']." ($need)";
+                    }
+                }
+            }
+            $this->assertEqualsCanonicalizing(array_keys($used), array_keys($tool['argumentSchemas']), $name);
+            $properties = ['action' => ['type' => 'string', 'enum' => array_column($tool['actions'], 'name'), 'description' => 'Action to run']];
+            foreach ($tool['argumentSchemas'] as $argument => $schema) {
+                $this->assertLessThanOrEqual(160, strlen($schema['description'] ?? ''), "$name $argument");
+                // McpServer appends this text to every argument.
+                $schema['description'] = trim(($schema['description'] ?? '').' Used by '.implode(', ', $used[$argument]).'.');
+                $properties[$argument] = $schema;
+            }
+            $published = ['type' => 'object', 'properties' => $properties, 'required' => ['action', 'confirm']];
+            $this->assertLessThan(4800, strlen(json_encode($published)), $name);
+        }
+    }
+
+    private static function manifest(): array
+    {
+        return json_decode(file_get_contents(__DIR__.'/../mcp-tools.json'), true, 512, JSON_THROW_ON_ERROR);
+    }
+
+    private function assertParametersMatch(ReflectionMethod $method, array $params): void
+    {
+        $required = $optional = [];
         foreach ($method->getParameters() as $parameter) {
             if ($parameter->isDefaultValueAvailable()) {
                 $optional[] = $parameter->getName();
@@ -116,39 +165,7 @@ class McpContractTest extends Base
                 $required[] = $parameter->getName();
             }
         }
-
-        $this->assertSameListItems($required, $params->required, $method->getName().' required params');
-        $this->assertSameListItems($optional, $params->optional, $method->getName().' optional params');
-        $this->assertSame([], array_intersect($params->required, $params->optional));
-        $this->assertNotContains('action', [...$params->required, ...$params->optional]);
-    }
-
-    private function assertErrorMap(mixed $errors): array
-    {
-        $expected = [
-            -32001 => ['data' => ['reason'], 'message' => 'not_permitted'],
-            -32002 => ['data' => ['reason'], 'message' => 'backend_unavailable'],
-            -32003 => ['data' => ['reason'], 'message' => 'conflict'],
-            -32602 => ['data' => [], 'message' => 'invalid_params'],
-        ];
-
-        $this->assertIsObject($errors);
-        $this->assertSameListItems(array_keys($expected), array_keys(get_object_vars($errors)));
-        foreach ($expected as $code => $expectedError) {
-            $this->assertIsObject($errors->{$code});
-            $error = get_object_vars($errors->{$code});
-            ksort($error);
-            $this->assertSame($expectedError, $error);
-        }
-
-        return array_keys($expected);
-    }
-
-    private function assertSameListItems(array $expected, mixed $actual, string $message = ''): void
-    {
-        $this->assertIsArray($actual, $message);
-        sort($expected, SORT_STRING);
-        sort($actual, SORT_STRING);
-        $this->assertSame($expected, $actual, $message);
+        $this->assertEqualsCanonicalizing($required, $params['required'], $method->getName());
+        $this->assertEqualsCanonicalizing($optional, $params['optional'], $method->getName());
     }
 }

@@ -13,6 +13,7 @@ use Kanboard\Plugin\Deploy\Model\AgentCheck;
 use Kanboard\Plugin\Deploy\Model\ConnectionModel;
 use Kanboard\Plugin\Deploy\Model\EventLog;
 use Kanboard\Plugin\Deploy\Model\KeySource;
+use Kanboard\Plugin\Deploy\Model\McpDeploy;
 use Kanboard\Plugin\Deploy\Model\RequestModel;
 use Kanboard\Plugin\Deploy\Model\SealKeyFile;
 use Kanboard\Plugin\Deploy\Model\Sealer;
@@ -82,6 +83,18 @@ class Plugin extends Base
             $controller === 'DeploySettingsController' && $plugin === 'Deploy' ? ['settings'] : []
         );
         $this->registerPages();
+    }
+
+    /** McpServer asks before it lists the tools. Without a connection there is nothing to deploy. */
+    public function isMcpProviderEnabled(): bool
+    {
+        return $this->container['deployConnections']->anyExists();
+    }
+
+    /** @return array<string, \Closure> The local handlers named in mcp-tools.json. */
+    public function getMcpHandlers(): array
+    {
+        return (new McpDeploy($this->container))->handlers();
     }
 
     private function registerPages(): void
@@ -215,7 +228,7 @@ class Plugin extends Base
 
     public function getPluginVersion(): string
     {
-        return '1.0.2';
+        return '1.1.0';
     }
 
     public function getPluginAuthor(): string

@@ -1,124 +1,79 @@
 {
     "plugin": "Deploy",
-    "version": "1.0.2",
+    "version": "1.1.0",
     "tools": [
         {
             "name": "deploy_read",
-            "description": "Read Deploy targets, requests, one request (its status refreshes at most every 15 seconds), a request's log, or a target's env key names. Env values are never returned.",
-            "annotations": {
-                "readOnlyHint": true
+            "title": "Deploy status and targets",
+            "description": "Deploy plugin: list a project's deploy targets and its requests to deploy, or read one request's status, log or a target's env var names. While a run is active, request and log refresh from Dokploy at most every 15 seconds. Project managers can also list shared connections and their services, to find what add_target needs. Env var names need the project member role, and env values are never returned.",
+            "annotations": {"readOnlyHint": true},
+            "argumentSchemas": {
+                "project_id": {"type": "integer", "minimum": 1, "description": "For requests, give project_id or task_id, not both."},
+                "task_id": {"type": "integer", "minimum": 1},
+                "request_id": {"type": "integer", "minimum": 1},
+                "target_id": {"type": "integer", "minimum": 1, "description": "The id from targets."},
+                "connection_id": {"type": "integer", "minimum": 1, "description": "The id from connections."},
+                "status": {"type": "string", "enum": ["pending_approval", "approved", "queued", "running", "done", "error", "cancelled", "withdrawn", "expired", "refused"]},
+                "tail": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Log lines. Default 100."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Default 25."},
+                "offset": {"type": "integer", "minimum": 0, "description": "next_offset from the previous page."},
+                "before_id": {"type": "integer", "minimum": 1, "description": "next_before_id from the previous page."}
             },
             "actions": [
-                {
-                    "name": "targets",
-                    "procedure": "deployTargetList",
-                    "params": {
-                        "required": ["project_id"],
-                        "optional": []
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                },
-                {
-                    "name": "requests",
-                    "procedure": "deployRequestList",
-                    "params": {
-                        "required": [],
-                        "optional": ["project_id", "task_id", "status", "limit"]
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                },
-                {
-                    "name": "request",
-                    "procedure": "deployRequestGet",
-                    "params": {
-                        "required": ["request_id"],
-                        "optional": []
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                },
-                {
-                    "name": "log",
-                    "procedure": "deployLogRead",
-                    "params": {
-                        "required": ["request_id"],
-                        "optional": ["tail"]
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                },
-                {
-                    "name": "env_keys",
-                    "procedure": "deployEnvKeys",
-                    "params": {
-                        "required": ["target_id"],
-                        "optional": []
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                }
+                {"name": "targets", "handler": "listTargets", "params": {"required": ["project_id"], "optional": ["limit", "offset"]}, "errors": []},
+                {"name": "requests", "handler": "listRequests", "params": {"required": [], "optional": ["project_id", "task_id", "status", "limit", "before_id"]}, "errors": []},
+                {"name": "request", "procedure": "deployRequestGet", "params": {"required": ["request_id"], "optional": []}, "errors": [-32001, -32002, -32003, -32602]},
+                {"name": "log", "procedure": "deployLogRead", "params": {"required": ["request_id"], "optional": ["tail"]}, "errors": [-32001, -32002, -32003, -32602]},
+                {"name": "env_keys", "procedure": "deployEnvKeys", "params": {"required": ["target_id"], "optional": []}, "errors": [-32001, -32002, -32003, -32602]},
+                {"name": "connections", "handler": "listConnections", "params": {"required": ["project_id"], "optional": ["limit", "offset"]}, "errors": []},
+                {"name": "services", "handler": "listServices", "params": {"required": ["project_id", "connection_id"], "optional": ["limit", "offset"]}, "errors": []}
             ]
         },
         {
             "name": "deploy_write",
-            "description": "Deploy or redeploy a target, change its env vars, cancel a run, or withdraw your own pending request. On a protected target the call returns status pending_approval with an approve_url: a human project manager or admin approves it in Kanboard, and an agent can never approve. Env values you send are never returned.",
-            "annotations": {
-                "destructiveHint": false,
-                "idempotentHint": false
+            "title": "Deploy run and cancel",
+            "description": "Deploy plugin: run a deploy or redeploy for a task, cancel an active run, withdraw your own pending request, or add a target. A protected target returns pending_approval and an approve_url: a person who manages the project approves it there, and an agent never can. Only project managers add targets, and targets added here start protected. Poll the request action of deploy_read for the result.",
+            "annotations": {"destructiveHint": false, "idempotentHint": false},
+            "argumentSchemas": {
+                "project_id": {"type": "integer", "minimum": 1},
+                "task_id": {"type": "integer", "minimum": 1, "description": "The task the deploy is for. It must be in the target's project."},
+                "target_id": {"type": "integer", "minimum": 1, "description": "The id from deploy_read targets."},
+                "redeploy": {"type": "boolean", "description": "Ask Dokploy for a redeploy instead of a deploy. Default false."},
+                "request_id": {"type": "integer", "minimum": 1},
+                "connection_id": {"type": "integer", "minimum": 1, "description": "The id from deploy_read connections."},
+                "service_kind": {"type": "string", "enum": ["application", "compose"], "description": "From deploy_read services, like the next two ids."},
+                "service_id": {"type": "string", "maxLength": 64},
+                "environment_id": {"type": "string", "maxLength": 64, "description": "Empty string if services shows none."},
+                "label": {"type": "string", "maxLength": 100, "description": "Name people will see."}
             },
             "actions": [
-                {
-                    "name": "run",
-                    "procedure": "deployRun",
-                    "params": {
-                        "required": ["task_id", "target_id"],
-                        "optional": ["redeploy"]
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                },
-                {
-                    "name": "env",
-                    "procedure": "deployEnvChange",
-                    "params": {
-                        "required": ["task_id", "target_id", "set", "unset"],
-                        "optional": []
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                },
-                {
-                    "name": "cancel",
-                    "procedure": "deployCancel",
-                    "params": {
-                        "required": ["request_id"],
-                        "optional": []
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                },
-                {
-                    "name": "withdraw",
-                    "procedure": "deployWithdraw",
-                    "params": {
-                        "required": ["request_id"],
-                        "optional": []
-                    },
-                    "errors": [-32001, -32002, -32003, -32602]
-                }
+                {"name": "run", "procedure": "deployRun", "params": {"required": ["task_id", "target_id"], "optional": ["redeploy"]}, "errors": [-32001, -32002, -32003, -32602]},
+                {"name": "cancel", "procedure": "deployCancel", "params": {"required": ["request_id"], "optional": []}, "errors": [-32001, -32002, -32003, -32602]},
+                {"name": "withdraw", "procedure": "deployWithdraw", "params": {"required": ["request_id"], "optional": []}, "errors": [-32001, -32002, -32003, -32602]},
+                {"name": "add_target", "handler": "addTarget", "params": {"required": ["project_id", "connection_id", "service_kind", "service_id", "environment_id", "label"], "optional": []}, "errors": []}
+            ]
+        },
+        {
+            "name": "deploy_env",
+            "title": "Deploy environment variables",
+            "description": "Deploy plugin: change env vars on a deploy target by setting or unsetting names. The old values cannot be read or restored afterwards, and the change applies on the next deploy. Names that look like credentials, and URLs that contain a login, are refused with the page where a person enters them. A protected target returns pending_approval and an approve_url for a person to approve. Needs the project member role.",
+            "annotations": {"destructiveHint": true, "idempotentHint": false},
+            "confirm": "target_id",
+            "argumentSchemas": {
+                "task_id": {"type": "integer", "minimum": 1, "description": "The task the change is for. It must be in the target's project."},
+                "target_id": {"type": "integer", "minimum": 1, "description": "The id from deploy_read targets."},
+                "set": {"type": "array", "items": {"type": "string", "maxLength": 32897}, "maxItems": 100, "description": "NAME=value entries, one line each. Values stay in your transcript."},
+                "unset": {"type": "array", "items": {"type": "string", "maxLength": 128}, "maxItems": 100, "description": "Names to remove."}
+            },
+            "actions": [
+                {"name": "change", "handler": "changeEnv", "params": {"required": ["task_id", "target_id"], "optional": ["set", "unset"]}, "errors": []}
             ]
         }
     ],
     "errors": {
-        "-32001": {
-            "message": "not_permitted",
-            "data": ["reason"]
-        },
-        "-32002": {
-            "message": "backend_unavailable",
-            "data": ["reason"]
-        },
-        "-32003": {
-            "message": "conflict",
-            "data": ["reason"]
-        },
-        "-32602": {
-            "message": "invalid_params",
-            "data": []
-        }
+        "-32001": {"message": "not_permitted", "data": ["reason"]},
+        "-32002": {"message": "backend_unavailable", "data": ["reason"]},
+        "-32003": {"message": "conflict", "data": ["reason"]},
+        "-32602": {"message": "invalid_params", "data": []}
     }
 }
