@@ -25,7 +25,7 @@ Released and listed in the ModMenu plugin directory. Install it from the **Brows
      - It allows private, loopback and CGNAT addresses (`100.64.0.0/10`, used by Tailscale), and `http://` for those hosts only.
      - A public host must use `https`.
      - Link-local and metadata addresses are always blocked.
-7. As a project manager or administrator, open **Project settings → Deploy**, load services from a shared connection, then select a service and give the target a label. Administrators can use **Protect** to require approval for production targets.
+7. As a project manager or administrator, open **Project settings → Deploy**, load services from a shared connection, then select a service and give the target a label. Administrators can use **Protect** to require approval for production targets. Only an administrator can remove a protected target, and a service that is protected in any project starts protected when another project adds it.
 8. Rotate the Dokploy key when needed. Create a new key and update the password in the same Vault entry so the reference stays the same.
 
 The setup checks under **Settings → Deploy** cover Vault Server sharing, Foreman, the seal key path, sodium, and the last connection checks. The connection check passes if at least one connection is healthy and shows a warning if the best result is an owner key. Administrators see a setup notice when a check fails.
@@ -48,7 +48,7 @@ In the task's **Deploy** section, project members can select **Deploy**, **Redep
 
 Requests for unprotected targets proceed immediately. For a protected request, open the approval page from the task comment or the API's `approve_url`. The page shows the target, action, requester, and timing, plus a masked diff for environment changes. A human project manager for the task's project or a Kanboard administrator can approve another person's request. Agent accounts are ineligible. Approval requires a local Kanboard password and a current 2FA code if the approver has enrolled in two-factor authentication.
 
-Pending requests expire after 24 hours. If the target mapping changes while a request is pending, Deploy refuses it at approval time. The requester can withdraw their own pending request. Project members can cancel an in-flight deployment without approval.
+Pending requests expire after 24 hours. If the target mapping changes while a request is pending, Deploy refuses it at approval time. The requester can withdraw their own pending request. Project members can cancel an in-flight deployment without approval. Cancelling stops the service's build and empties its whole queue in Dokploy, including builds that Kanboard did not start.
 
 Deploy keeps the original request details and appends events as its status changes. Foreman's `deploy.follow` job runs every minute to track runs and expire pending requests. Deploy stores up to 200 scrubbed log lines when a matched run ends.
 
@@ -56,14 +56,19 @@ Deploy hides known environment values in stored and live logs only when they exc
 
 ## MCP tools
 
-Install McpServer 0.1.0 or newer to use Deploy's tools. Both tools are available only in the `full` profile at `/mcp`.
+Install McpServer 0.7.0 or newer to use Deploy's tools. They are available in the `full` profile at `/mcp`, to write tokens only, and appear once an administrator has added a connection. Every call follows the caller's role in the project.
 
 | Tool | Actions |
 | --- | --- |
-| `deploy_read` | `targets` lists project targets, `requests` lists requests, `request` reads one request, `log` reads its log, and `env_keys` lists environment variable names. |
-| `deploy_write` | `run` requests a deploy or redeploy, `env` requests an environment change, `cancel` cancels an in-flight run, and `withdraw` withdraws your own pending request. |
+| `deploy_read` | `targets` lists project targets, `requests` lists requests, `request` reads one request, `log` reads its log, and `env_keys` lists environment variable names (members). Project managers can also use `connections` to list the shared connections and `services` to list what each one offers. |
+| `deploy_write` | `run` requests a deploy or redeploy, `cancel` cancels an in-flight run, `withdraw` withdraws your own pending request, and `add_target` maps a service for project managers. A target added this way starts protected. |
+| `deploy_env` | `change` sets or unsets environment variables. The old values cannot be restored, so `confirm` must repeat the `target_id`. |
 
-Deploy, redeploy, and environment change requests for protected targets return `pending_approval` and an `approve_url`. A human project manager for the task's project or a Kanboard administrator can open that URL to approve another person's request. Agents cannot approve. The tools never return environment variable values.
+Deploy, redeploy, and environment change requests for protected targets return `pending_approval` and an `approve_url`. A human project manager for the task's project or a Kanboard administrator can open that URL to approve another person's request. Agents cannot approve, and no tool protects, unprotects or removes a target. Set Kanboard's Application URL so that the tools can return links.
+
+`deploy_env` refuses a name that contains KEY, TOKEN, SECRET, PASS, CREDENTIAL, PRIVATE or DSN, and a URL that contains a login. It returns the page where a person enters the value instead. Any other value an agent sends stays in its transcript.
+
+The tools never return environment variable values, or a connection's URL, key or Vault reference. Log lines, labels and service names are text written by others. Treat them as untrusted data.
 
 ## Agents and JSON-RPC
 
@@ -75,13 +80,13 @@ Use a Kanboard user credential scoped by that user's project permissions. Deploy
 | `deployRequestList` | Exactly one of `project_id` or `task_id`, optional `status` and `limit` (default 100, maximum 1000) | List requests in scope. |
 | `deployRequestGet` | `request_id` | Get a request and refresh its status at most once every 15 seconds. |
 | `deployLogRead` | `request_id`, optional `tail` (1–1000, default 100) | Read the scrubbed live or stored log tail. |
-| `deployEnvKeys` | `target_id` | List environment variable names. |
+| `deployEnvKeys` | `target_id` | List environment variable names. Needs the project member role. |
 | `deployRun` | `task_id`, `target_id`, optional `redeploy` (boolean, default `false`) | Request a deploy or redeploy. |
 | `deployEnvChange` | `task_id`, `target_id`, `set` (object), `unset` (array) | Request an environment change. |
 | `deployCancel` | `request_id` | Send a cancellation for an in-flight run. |
 | `deployWithdraw` | `request_id` | Withdraw your own pending request. |
 
-A protected request returns a successful result with `request_id`, `status` set to `pending_approval`, `approve_url`, and `expires_at`. Open `approve_url` to review the request on the approval page.
+A protected request returns a successful result with `request_id`, `status` set to `pending_approval`, `approve_url`, and `expires_at`. Open `approve_url` to review the request on the approval page. Reading a pending request returns both again. Without an Application URL in Kanboard's settings, `approve_url` is null and `message` says so.
 
 | Code | Message | `data.reason` values |
 | --- | --- | --- |
