@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Replaying the audit migration now preserves existing deployment requests and events.
+
 ## 1.0.2 — 2026-12-11
 
 - The setup notice is a slim strip, readable in dark themes, shown to administrators only, on Settings and Deploy's own project pages.

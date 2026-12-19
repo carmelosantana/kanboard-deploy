@@ -94,6 +94,10 @@ function version_2($pdo): void
 
 function version_3($pdo): void
 {
+    if (has_column($pdo, 'deploy_requests', 'scrub_values')) {
+        return;
+    }
+
     $constraints = $pdo->query("SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'deploy_requests'
         AND COLUMN_NAME IN ('task_id', 'project_id') AND REFERENCED_TABLE_NAME IS NOT NULL")
@@ -104,4 +108,12 @@ function version_3($pdo): void
         $changes[] = 'DROP FOREIGN KEY `'.str_replace('`', '``', $name).'`';
     }
     $pdo->exec('ALTER TABLE deploy_requests '.implode(', ', $changes));
+}
+
+function has_column($pdo, string $table, string $column): bool
+{
+    $st = $pdo->prepare('SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?');
+    $st->execute([$table, $column]);
+
+    return $st->fetchColumn() !== false;
 }

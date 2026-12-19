@@ -54,6 +54,10 @@ function version_2($pdo): void
 
 function version_3($pdo): void
 {
+    if (has_column($pdo, 'deploy_requests', 'scrub_values')) {
+        return;
+    }
+
     $ownsTransaction = ! $pdo->inTransaction();
     if ($ownsTransaction) {
         $pdo->beginTransaction();
@@ -141,4 +145,15 @@ function createAuditIndexes($pdo): void
     $pdo->exec('CREATE INDEX IF NOT EXISTS deploy_requests_task_idx ON deploy_requests(task_id)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS deploy_requests_status_expiry_idx ON deploy_requests(status, expires_at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS deploy_events_request_idx ON deploy_events(request_id)');
+}
+
+function has_column($pdo, string $table, string $column): bool
+{
+    foreach ($pdo->query('PRAGMA table_info('.$table.')')->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+        if ($row['name'] === $column) {
+            return true;
+        }
+    }
+
+    return false;
 }
