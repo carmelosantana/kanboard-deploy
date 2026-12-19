@@ -17,7 +17,7 @@ Released and listed in the ModMenu plugin directory. Install it from the **Brows
 1. Install Vault, set `VAULT_SERVER_KEY_FILE` to a path outside `DATA_DIR`, and enable Server sharing in **Settings → Vault**.
 2. Install Foreman and add its crontab line, such as `* * * * * cd /var/www/app && php cli foreman:run` with your Kanboard path. On setups that support it, you can use Foreman's page-visit fallback.
 3. In Dokploy, create a dedicated member user and grant it access only to the services this connection will deploy. Create an API key as that user with a high rate limit or no limit. **A Dokploy API key allows 10 requests per day by default.** Grant access to each new service when you map it.
-4. Store the key in the Vault entry's `password` field and share that field with Server for consumer `Deploy`. The connection uses the reference `vault://<entry_id>/password`.
+4. Store the key in the Vault entry's `password` field and share that field with Server for consumer `Deploy`. The connection uses the reference `vault://<entry_id>/password`. By default Vault allows 60 reads an hour and 10 in a burst. Each deploy, environment change, cancellation and status refresh uses one, so raise both limits if people or agents follow runs closely.
 5. Set `DEPLOY_SEAL_KEY_FILE` to a path outside `DATA_DIR`.
 6. As a Kanboard administrator, open **Settings → Deploy**. Add the Dokploy base URL and Vault reference, select **Check connection**, then share it with the projects that need it.
    - **`allow_private`** is set per connection and is off by default.
