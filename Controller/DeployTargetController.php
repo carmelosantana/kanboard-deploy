@@ -83,7 +83,7 @@ final class DeployTargetController extends BaseDeployController
             return;
         }
         try {
-            $this->deployTargets->remove($targetId);
+            $this->deployTargets->remove($targetId, (int) $this->userSession->getId());
             $this->flash->success(t('Target removed.'));
         } catch (DomainException $e) {
             $this->flash->failure($this->reasonMessage(0, $e->getMessage()));

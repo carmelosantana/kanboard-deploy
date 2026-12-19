@@ -29,6 +29,7 @@ abstract class BaseDeployController extends BaseController
         'insert_failed' => "The target couldn't be saved. Try again.",
         'warn_owner_key' => 'The key belongs to a Dokploy owner or admin. Use a member key.',
         'target_busy' => 'This target has requests in progress. Wait for them to finish, or cancel them.',
+        'protected_target' => 'Only an administrator can remove a protected target.',
         'key_unavailable' => "The Dokploy key isn't available from Vault.",
         'version_too_old' => 'Dokploy is older than 0.30.0.',
         'seal_error' => "The sealed values couldn't be opened, so the request failed.",

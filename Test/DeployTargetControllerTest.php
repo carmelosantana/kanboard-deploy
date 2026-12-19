@@ -230,6 +230,42 @@ final class DeployTargetControllerTest extends DeployPageTestCase
         $this->assertSame([], $this->targets());
     }
 
+    public function testManagerCannotClearProtectionByRemovingAndAddingTheTargetAgain(): void
+    {
+        $id = $this->target();
+        $this->container['deployTargets']->setProtected($id, true, $this->adminId());
+
+        $this->assertRedirect($this->page($id.'/remove', []));
+        [, $body] = $this->page();
+        $this->assertStringContainsString('Only an administrator can remove a protected target.', $body);
+        $this->assertStringNotContainsString($this->path($id.'/remove'), $body);
+        $this->assertRedirect($this->page('add', $this->form()));
+
+        $this->assertEquals([[$id, 1]], array_map(static fn (array $t): array => [$t['id'], $t['protected']], $this->targets()));
+
+        [, $body] = $this->page('', null, 'admin');
+        $this->assertStringContainsString($this->path($id.'/remove'), $body);
+        $this->assertRedirect($this->page($id.'/remove', [], 'admin'));
+        $this->assertSame([], $this->targets());
+    }
+
+    public function testAServiceProtectedInOneProjectIsProtectedWhenAnotherProjectAddsIt(): void
+    {
+        $id = $this->target();
+        $this->container['deployTargets']->setProtected($id, true, $this->adminId());
+        // A second connection can point at the same server.
+        $this->connection = $this->connection('Same server', $this->otherProjectId());
+
+        $this->container['deployTargets']->add(
+            $this->otherProjectId(), $this->connection, 'application', 'app-1', 'env-1', 'Copy', $this->adminId(),
+        );
+        $this->container['deployTargets']->add(
+            $this->otherProjectId(), $this->connection, 'compose', 'compose-1', 'env-1', 'Workers', $this->adminId(),
+        );
+
+        $this->assertEquals(['Copy' => 1, 'Workers' => 0], array_column($this->targets($this->otherProjectId()), 'protected', 'label'));
+    }
+
     public function testRemoveAndProtectRefuseAnotherProjectsTarget(): void
     {
         $projectId = $this->otherProjectId();

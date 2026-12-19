@@ -41,10 +41,12 @@
                     </td>
                     <td role="cell">
                         <span class="deploy-cell-label" aria-hidden="true" data-deploy-label="<?= $this->text->e(t('Actions')) ?>"></span>
-                        <form method="post" action="<?= $this->url->href('DeployTargetController', 'remove', $targetRoute) ?>">
-                            <?= $this->form->csrf() ?>
-                            <button class="btn" type="submit"><?= t('Remove') ?></button>
-                        </form>
+                        <?php if ($canProtect || ! $target['protected']): ?>
+                            <form method="post" action="<?= $this->url->href('DeployTargetController', 'remove', $targetRoute) ?>">
+                                <?= $this->form->csrf() ?>
+                                <button class="btn" type="submit"><?= t('Remove') ?></button>
+                            </form>
+                        <?php endif ?>
                         <?php if ($canProtect): ?>
                             <form method="post" action="<?= $this->url->href('DeployTargetController', 'protect', $targetRoute) ?>">
                                 <?= $this->form->csrf() ?>

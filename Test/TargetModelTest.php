@@ -39,7 +39,6 @@ final class TargetModelTest extends Base
         $label = str_repeat('é', 100);
         $id = $targets->add(
             $this->project, $this->connection, 'application', 'app-1', 'env-1', '  '.$label.'  ', $this->users['manager'],
-            true, // An extra protection value must have no effect on creation.
         );
         $this->assertGreaterThan(0, $id);
         $this->assertSame([['GET', '/api/project.all', []]], $this->transport->requests);
@@ -56,6 +55,14 @@ final class TargetModelTest extends Base
         $this->assertSame(0, (int) $target['protected']);
         $this->assertSame($this->users['manager'], (int) $target['created_by']);
         $this->assertSame(1764000000, (int) $target['created_at']);
+    }
+
+    public function testAddCanCreateAProtectedTarget(): void
+    {
+        $targets = $this->container['deployTargets'];
+        $targets->add($this->project, $this->connection, 'application', 'app-1', 'env-1', 'W', $this->users['manager'], true);
+
+        $this->assertSame(1, (int) $targets->forProject($this->project)[0]['protected']);
     }
 
     public function testAddUsesTargetJobRefToReadKey(): void
@@ -172,7 +179,7 @@ final class TargetModelTest extends Base
         $this->assertEqualsCanonicalizing([$id, $compose], array_column($targets->forProject($this->project), 'id'));
         $this->assertEquals([$other], array_column($targets->forProject($this->otherProject), 'id'));
 
-        $targets->remove($id);
+        $targets->remove($id, $this->users['manager']);
 
         $this->assertEquals([$compose], array_column($targets->forProject($this->project), 'id'));
         $this->assertEquals([$other], array_column($targets->forProject($this->otherProject), 'id'));
