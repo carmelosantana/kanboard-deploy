@@ -103,11 +103,11 @@ final class RequestService
                     }
                     $requests->setPendingSeal($id, $blob);
                 }
-                $url = $this->notes->approvalUrl($id);
+                $approval = $this->notes->approval($id);
                 $this->container['deployEvents']->append($id, $userId, 'gated', ['expires_at' => $expiresAt]);
-                $notes[] = fn () => $this->notes->gated($taskId, $userId, $id, $url);
+                $notes[] = fn () => $this->notes->gated($taskId, $userId, $id, $approval['approve_url']);
 
-                return ['request_id' => $id, 'status' => $status, 'approve_url' => $url, 'expires_at' => $expiresAt];
+                return ['request_id' => $id, 'status' => $status, ...$approval, 'expires_at' => $expiresAt];
             }
 
             return $this->executeApproved($requests->getById($id), $target, $userId, $notes, $backend, $set, $current);

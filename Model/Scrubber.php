@@ -5,7 +5,7 @@ namespace Kanboard\Plugin\Deploy\Model;
 final class Scrubber
 {
     public const STORED_LINES = 200;
-    private const STORED_BYTES = 65536;
+    public const MAX_BYTES = 65536;
 
     public static function scrub(
         #[\SensitiveParameter] string $log,
@@ -28,7 +28,7 @@ final class Scrubber
 
     public static function storedTail(#[\SensitiveParameter] string $log): string
     {
-        return self::tail($log, self::STORED_LINES, self::STORED_BYTES);
+        return self::tail($log, self::STORED_LINES, self::MAX_BYTES);
     }
 
     public static function tail(#[\SensitiveParameter] string $log, int $tail, int $maxBytes = PHP_INT_MAX): string

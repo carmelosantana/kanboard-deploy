@@ -75,11 +75,25 @@ final class ProcedureTest extends Base
         $this->tearDownDeploy();
     }
 
-    public function testViewerReadsOnlyTheirProjectAndOnlyEnvNames(): void
+    public function testEnvNamesNeedTheMemberRoleAsOnThePage(): void
+    {
+        $args = ['target_id' => $this->target];
+        $this->login('viewer');
+        $this->assertError(-32001, 'not_permitted', 'role', 'deployEnvKeys', $args);
+        $this->login('outsider');
+        $this->assertError(-32001, 'not_permitted', 'project', 'deployEnvKeys', $args);
+        $this->assertSame([], $this->transport->requests);
+
+        foreach (['member', 'manager', 'admin'] as $role) {
+            $this->login($role);
+            $this->assertSame(['OLD', 'EMPTY'], $this->call('deployEnvKeys', $args));
+        }
+    }
+
+    public function testViewerReadsOnlyTheirProject(): void
     {
         $this->login('viewer');
         $this->assertSame([$this->target], array_column($this->call('deployTargetList', ['project_id' => $this->project]), 'id'));
-        $this->assertSame(['OLD', 'EMPTY'], $this->call('deployEnvKeys', ['target_id' => $this->target]));
         $id = $this->seed(['status' => 'pending_approval']);
         $reads = [
             ['deployTargetList', ['project_id' => $this->project]],
@@ -128,6 +142,8 @@ final class ProcedureTest extends Base
             'status' => 'pending_approval', 'requested_by' => $this->users['member'], 'approved_by' => null,
             'remote_deployment_id' => null, 'error_code' => null, 'created_at' => self::NOW, 'finished_at' => null,
             'env_keys' => ['NEXT' => ['op' => 'set'], 'OLD' => ['op' => 'unset']],
+            'approve_url' => 'https://board.example.test/?controller=DeployApprovalController&action=show&plugin=Deploy&request_id='.$id,
+            'expires_at' => self::NOW + 86400,
         ], $summary);
         $this->assertSame([$summary], $this->call('deployRequestList', ['task_id' => $this->task, 'limit' => 1]));
         $this->assertSame([$id, $runId], array_column($this->call('deployRequestList', [
@@ -139,7 +155,43 @@ final class ProcedureTest extends Base
         $this->assertError(-32001, 'not_permitted', 'own_request_only', 'deployWithdraw', ['request_id' => $id]);
         $this->login('member');
         $this->assertSame(['request_id' => $id, 'status' => 'withdrawn'], $this->call('deployWithdraw', ['request_id' => $id]));
+        $ended = $this->call('deployRequestGet', ['request_id' => $id]);
+        $this->assertArrayNotHasKey('approve_url', $ended);
+        $this->assertArrayNotHasKey('expires_at', $ended);
         $this->assertError(-32003, 'conflict', 'wrong_state', 'deployWithdraw', ['request_id' => $id]);
+    }
+
+    public function testListsShowALapsedRequestAsExpiredWithoutChangingIt(): void
+    {
+        $live = $this->seed(['status' => 'pending_approval', 'expires_at' => self::NOW + 1]);
+        $lapsed = $this->seed(['status' => 'pending_approval', 'expires_at' => self::NOW]);
+        $before = $this->container['db']->table('deploy_requests')->findAll();
+        $this->login('viewer');
+        $list = fn (array $filter = []): array => $this->call('deployRequestList', ['project_id' => $this->project] + $filter);
+
+        $this->assertSame([$lapsed => 'expired', $live => 'pending_approval'], array_column($list(), 'status', 'id'));
+        $this->assertArrayNotHasKey('approve_url', $list()[0]);
+        $this->assertArrayHasKey('approve_url', $list()[1]);
+        $this->assertSame([$live], array_column($list(['status' => 'pending_approval']), 'id'));
+        $this->assertSame([$lapsed], array_column($list(['status' => 'expired']), 'id'));
+        $this->assertSame($before, $this->container['db']->table('deploy_requests')->findAll());
+        $this->assertSame([], $this->transport->requests);
+    }
+
+    public function testWithoutAnApplicationUrlTheApprovalLinkIsNullAndTheReplySaysWhy(): void
+    {
+        $this->container['configModel']->save(['application_url' => '']);
+        $this->container['memoryCache']->flush();
+        $this->container['deployTargets']->setProtected($this->target, true, $this->users['admin']);
+        $this->login('member');
+
+        $created = $this->call('deployRun', ['task_id' => $this->task, 'target_id' => $this->target]);
+        foreach ([$created, $this->call('deployRequestGet', ['request_id' => $created['request_id']])] as $reply) {
+            $this->assertNull($reply['approve_url']);
+            $this->assertStringContainsString('Application URL', $reply['message']);
+        }
+        $comments = array_column($this->container['commentModel']->getAll($this->task), 'comment');
+        $this->assertStringNotContainsString('?controller=', implode("\n", $comments));
     }
 
     /** @dataProvider requestMutations */
@@ -370,7 +422,7 @@ final class ProcedureTest extends Base
         $this->assertSame('done', $this->call('deployEnvChange', $args + ['set' => $set])['status']);
     }
 
-    public function testLiveLogCachesOnlyTheLast64KiB(): void
+    public function testLogsReturnAndCacheOnlyTheLast64KiB(): void
     {
         $id = $this->queued();
         $this->container['deployRequests']->transition($id, 'running', null, ['remote_deployment_id' => 'run-1']);
@@ -380,7 +432,7 @@ final class ProcedureTest extends Base
         $this->transport->replies['/api/deployment.readLogs'] = str_repeat($line, 199).$last;
         $args = ['request_id' => $id, 'tail' => 200];
 
-        $this->assertTrue($this->call('deployLogRead', $args) === str_repeat($line, 199).$last);
+        $this->assertTrue($this->call('deployLogRead', $args) === str_repeat($line, 63).$last);
         $this->assertTrue($this->call('deployLogRead', $args) === str_repeat($line, 63).$last);
     }
 

@@ -197,6 +197,7 @@ final class PluginRoutesTest extends DeployPageTestCase
         }
         yield [-32002, 'version_unknown', $messages['version_unknown']];
         yield [-32003, 'target_busy', 'This target has requests in progress. Wait for them to finish, or cancel them.'];
+        yield [0, 'protected_target', 'Only an administrator can remove a protected target.'];
         yield [-32602, 'invalid_params', 'Check the form and try again.'];
         yield [-32602, null, 'Check the form and try again.'];
         yield [-32002, 'unknown_reason', 'Something went wrong.'];

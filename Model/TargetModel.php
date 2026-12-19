@@ -110,7 +110,7 @@ final class TargetModel
 
     public function forProject(int $projectId): array
     {
-        return $this->container['db']->table(self::TABLE)->eq('project_id', $projectId)->findAll();
+        return $this->container['db']->table(self::TABLE)->eq('project_id', $projectId)->asc('id')->findAll();
     }
 
     public function getForProject(int $projectId, int $targetId): ?array

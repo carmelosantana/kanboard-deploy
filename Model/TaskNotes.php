@@ -12,10 +12,30 @@ class TaskNotes
     {
     }
 
-    public function approvalUrl(int $requestId): string
+    /** A full link to a Deploy page, or null when Kanboard's Application URL is not set. */
+    public function pageUrl(string $controller, string $action, array $params): ?string
     {
-        return $this->container['configModel']->get('application_url')
-            .'?controller=DeployApprovalController&action=show&plugin=Deploy&request_id='.$requestId;
+        $base = (string) $this->container['configModel']->get('application_url');
+
+        return $base === '' ? null : $base.'?'.http_build_query(
+            ['controller' => $controller, 'action' => $action, 'plugin' => 'Deploy'] + $params, '', '&',
+        );
+    }
+
+    public function approvalUrl(int $requestId): ?string
+    {
+        return $this->pageUrl('DeployApprovalController', 'show', ['request_id' => $requestId]);
+    }
+
+    /** @return array{approve_url: ?string, message?: string} What a caller needs to hand the request to a person. */
+    public function approval(int $requestId): array
+    {
+        $url = $this->approvalUrl($requestId);
+
+        return ['approve_url' => $url] + ($url === null ? [
+            'message' => "Set the Application URL in Kanboard's settings to get a link. "
+                ."Until then, a person opens the request from the task's Deploy section.",
+        ] : []);
     }
 
     public function requested(int $taskId, int $actorId, int $id, string $action, string $label): void
@@ -24,9 +44,9 @@ class TaskNotes
         $this->write($taskId, $actorId, "Deploy: $action of $label requested by $username (request $id)");
     }
 
-    public function gated(int $taskId, int $actorId, int $id, string $url): void
+    public function gated(int $taskId, int $actorId, int $id, ?string $url): void
     {
-        $this->write($taskId, $actorId, "Deploy: request $id needs approval from a project manager: $url");
+        $this->write($taskId, $actorId, "Deploy: request $id needs approval from a project manager".($url === null ? '' : ": $url"));
     }
 
     public function approved(int $taskId, int $actorId, int $id, string $username): void

@@ -200,19 +200,15 @@ final class DeployTaskController extends BaseDeployController
         }
 
         $pendingRequestId = $canWrite ? (int) $this->flash->getMessage('deploy_pending_'.$taskId) : 0;
-        $requestIds = array_column($requests, 'id');
         if ($pendingRequestId > 0) {
-            $requestIds[] = $pendingRequestId;
+            // The list above may not reach it. Read the deadline without following the request.
+            $pending = $this->db->table('deploy_requests')->columns('status', 'expires_at')
+                ->eq('id', $pendingRequestId)->eq('task_id', $taskId)->eq('project_id', $projectId)->findOne();
+            if ($pending !== null && ($pending['status'] === 'expired'
+                || DeployProcedureModel::lapsed($pending, ($this->container['deployClock'])()))) {
+                $pendingRequestId = 0;
+            }
         }
-        // Procedure summaries omit expires_at. Read the deadline without following pending approvals.
-        $expiredIds = $requestIds === [] ? [] : $this->db->table('deploy_requests')
-            ->eq('task_id', $taskId)
-            ->eq('project_id', $projectId)
-            ->in('id', $requestIds)
-            ->in('status', ['pending_approval', 'expired'])
-            ->lte('expires_at', ($this->container['deployClock'])())
-            ->findAllByColumn('id');
-        $expired = array_fill_keys($expiredIds, true);
 
         $refreshes = 0;
         $logPanels = [];
@@ -226,9 +222,6 @@ final class DeployTaskController extends BaseDeployController
                 }
             }
 
-            if (isset($expired[$request['id']])) {
-                $request['status'] = 'expired';
-            }
             if (in_array($request['status'], ['queued', 'running'], true)) {
                 $logPanels[] = ['id' => $request['id'], 'status' => $request['status'], 'tail' => ''];
             } elseif (in_array($request['status'], ['done', 'error', 'cancelled'], true)) {
@@ -261,7 +254,7 @@ final class DeployTaskController extends BaseDeployController
             'canWrite' => $canWrite,
             'showSetup' => $showSetup,
             'showTargets' => $showTargets,
-            'pendingRequestId' => isset($expired[$pendingRequestId]) ? 0 : $pendingRequestId,
+            'pendingRequestId' => $pendingRequestId,
         ];
     }
 
