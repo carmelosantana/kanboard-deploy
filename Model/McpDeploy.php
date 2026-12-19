@@ -21,7 +21,7 @@ final class McpDeploy
     private const MAX_LIMIT = 100;
     private const NAME_LENGTH = 200;
     /** Names a person has to enter in Kanboard, so the value never passes through a transcript. */
-    private const CREDENTIAL_NAME = '/KEY|TOKEN|SECRET|PASS|CREDENTIAL|PRIVATE|DSN/i';
+    private const CREDENTIAL_NAME = '/KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|PRIVATE|DSN/i';
     /** A URL carrying a login: scheme://user@host or scheme://user:password@host. */
     private const URL_LOGIN = '~://(?:[^/?#\s]*|[^/?#\s:]*:\S*)@~';
 

@@ -270,7 +270,7 @@ final class McpDeployTest extends Base
 
     public static function credentials(): iterable
     {
-        foreach (['API_KEY', 'GITHUB_TOKEN', 'ClientSecret', 'DB_PASS', 'DB_PASSWORD', 'AWS_CREDENTIALS', 'PRIVATE_PEM', 'SENTRY_DSN', 'apikey'] as $name) {
+        foreach (['API_KEY', 'GITHUB_TOKEN', 'ClientSecret', 'DB_PASS', 'DB_PWD', 'DB_PASSWORD', 'AWS_CREDENTIALS', 'PRIVATE_PEM', 'SENTRY_DSN', 'apikey'] as $name) {
             yield "set $name" => [['set' => ['MODE=live', $name.'=hunter2']], $name];
             yield "unset $name" => [['unset' => ['MODE', $name]], $name];
         }
