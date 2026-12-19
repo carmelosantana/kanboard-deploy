@@ -236,7 +236,7 @@ final class RequestModelTest extends Base
         }
 
         $events = $this->container['deployEvents']->forRequest($id);
-        $this->container['deployTargets']->remove($target);
+        $this->container['deployTargets']->remove($target, $this->users['manager']);
 
         $this->assertSame(0, $this->container['db']->table('deploy_targets')->eq('id', $target)->count());
         $this->assertEquals($target, $this->request($id)['target_id']);
@@ -273,7 +273,7 @@ final class RequestModelTest extends Base
         $pdo->exec('CREATE TEMP TRIGGER observe_target_delete BEFORE DELETE ON deploy_targets
             BEGIN SELECT observe_delete_transaction(); END');
         try {
-            $this->container['deployTargets']->remove($this->fields['target_id']);
+            $this->container['deployTargets']->remove($this->fields['target_id'], $this->users['manager']);
             $this->assertTrue($inTransaction);
             $this->assertFalse($pdo->inTransaction());
         } finally {
@@ -332,7 +332,7 @@ final class RequestModelTest extends Base
     private function assertTargetBusy(int $target): void
     {
         try {
-            $this->container['deployTargets']->remove($target);
+            $this->container['deployTargets']->remove($target, $this->users['manager']);
             $this->fail('Target removal accepted a request in flight');
         } catch (DomainException $e) {
             $this->assertSame('target_busy', $e->getMessage());

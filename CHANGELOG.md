@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.1.0 — 2026-12-19
+
+### Fixed
+
+- Deploys, environment changes, cancellations and run updates work with a real Vault. Deploy read the Dokploy key inside its own database transaction, which Vault cannot do, so each of them failed with `key_unavailable`.
+- The MCP tools now ship in the release zip. Earlier releases left the manifest out, so only a source checkout had the tools.
+- A project manager can no longer clear an administrator's protection by removing a target and adding it again. Only administrators can remove a protected target, and a service that is protected in any project starts protected when it is added.
+- Protecting a target also protects every other target for the same service, in all projects. Before, a copy in another project deployed without approval. For a target you protected before this release, choose Unprotect and then Protect once.
+- Reading environment variable names needs the project member role, as the page does.
+- A pending request that passed its deadline reads as expired in lists and status filters before the job marks it.
+- Logs are capped at 64 KB.
+- When Kanboard has no Application URL, `approve_url` is null and a message explains why. It used to be a broken link.
+
+### Added
+
+- `deploy_read` lists a project's shared connections and their services, and its lists are paged.
+- `deploy_write` adds targets. They always start protected.
+- `deploy_env` changes environment variables. It replaces the `env` action of `deploy_write`, needs a confirmation, and refuses names that look like credentials.
+- Pending requests return `approve_url` and `expires_at` every time they are read.
+- The MCP tools need McpServer 0.7.0 and appear once a connection exists.
+
+### Migrations
+
+- Replaying the audit migration now preserves existing deployment requests and events.
+
 ## 1.0.2 — 2026-12-11
 
 - The setup notice is a slim strip, readable in dark themes, shown to administrators only, on Settings and Deploy's own project pages.

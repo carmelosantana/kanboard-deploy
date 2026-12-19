@@ -109,7 +109,24 @@ final class ConnectionModel
             ->columns(self::TABLE.'.*')
             ->join(self::SHARES, 'connection_id', 'id')
             ->eq(self::SHARES.'.project_id', $projectId)
+            ->asc(self::TABLE.'.id')
             ->findAll();
+    }
+
+    /** The connection, if it is shared with the project. */
+    public function getForProject(int $projectId, int $id): ?array
+    {
+        return $this->container['db']->table(self::TABLE)
+            ->columns(self::TABLE.'.*')
+            ->join(self::SHARES, 'connection_id', 'id')
+            ->eq(self::SHARES.'.project_id', $projectId)
+            ->eq(self::TABLE.'.id', $id)
+            ->findOne();
+    }
+
+    public function anyExists(): bool
+    {
+        return $this->container['db']->table(self::TABLE)->exists();
     }
 
     public function remove(int $id): void

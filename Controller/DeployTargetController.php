@@ -22,8 +22,7 @@ final class DeployTargetController extends BaseDeployController
     {
         $projectId = $this->requirePost($this->requireProjectManager(...));
         $connectionId = $this->request->getIntegerParam('connection_id');
-        $connections = array_column($this->deployConnections->forProject($projectId), null, 'id');
-        if (!isset($connections[$connectionId])) {
+        if ($this->deployConnections->getForProject($projectId, $connectionId) === null) {
             $this->notFound();
             return;
         }
@@ -41,7 +40,7 @@ final class DeployTargetController extends BaseDeployController
             $this->flash->failure($this->reasonMessage(0, $e->reason()));
         }
 
-        $this->renderTargets($projectId, $connections, $connectionId, $tree?->entries ?? []);
+        $this->renderTargets($projectId, $this->deployConnections->forProject($projectId), $connectionId, $tree?->entries ?? []);
     }
 
     public function add(): void
@@ -83,7 +82,7 @@ final class DeployTargetController extends BaseDeployController
             return;
         }
         try {
-            $this->deployTargets->remove($targetId);
+            $this->deployTargets->remove($targetId, (int) $this->userSession->getId());
             $this->flash->success(t('Target removed.'));
         } catch (DomainException $e) {
             $this->flash->failure($this->reasonMessage(0, $e->getMessage()));

@@ -27,14 +27,10 @@ final class TargetModel
         string $environmentId,
         string $label,
         ?int $actorId,
+        bool $protected = false,
     ): int {
         $db = $this->container['db'];
-        $connection = $db->table('deploy_connections')
-            ->columns('deploy_connections.*')
-            ->join(self::SHARES, 'connection_id', 'id')
-            ->eq(self::SHARES.'.project_id', $projectId)
-            ->eq('deploy_connections.id', $connectionId)
-            ->findOne();
+        $connection = $this->container['deployConnections']->getForProject($projectId, $connectionId);
         if ($connection === null) {
             throw new DomainException('connection_not_shared');
         }
@@ -63,16 +59,22 @@ final class TargetModel
                 throw new DomainException('target_exists');
             }
 
-            // The share may be revoked during the backend lookup.
+            // The share may be revoked during the backend lookup. A service that is protected anywhere, through any
+            // connection, starts protected: mapping it again must not open a way around its approval.
             try {
                 $insert = $db->execute(
                     'INSERT INTO '.self::TABLE.'
                         (project_id, connection_id, service_kind, service_id, environment_id,
                          remote_project_id, label, protected, created_by, created_at)
-                     SELECT project_id, connection_id, ?, ?, ?, ?, ?, 0, ?, ?
+                     SELECT project_id, connection_id, ?, ?, ?, ?, ?,
+                        CASE WHEN '.(int) $protected.' = 1 OR EXISTS (
+                            SELECT 1 FROM '.self::TABLE.' mapped
+                            WHERE mapped.service_kind = ? AND mapped.service_id = ? AND mapped.protected = 1
+                        ) THEN 1 ELSE 0 END, ?, ?
                      FROM '.self::SHARES.' WHERE project_id = ? AND connection_id = ?',
                     [
                         $serviceKind, $serviceId, $environmentId, $service['remote_project_id'], $label,
+                        $serviceKind, $serviceId,
                         $actorId, ($this->container['deployClock'])(), $projectId, $connectionId,
                     ],
                 );
@@ -92,18 +94,27 @@ final class TargetModel
         throw new DomainException('service_not_found');
     }
 
+    /**
+     * Protecting covers every target that maps the same service, in any project and through any connection: one left
+     * out would deploy it without the approval. Unprotecting changes only this target.
+     */
     public function setProtected(int $targetId, bool $protected, int $actorId): void
     {
         if (!(new Access($this->container))->isAppAdmin($actorId)) {
             throw new DomainException('admin_only');
         }
 
-        $this->container['db']->table(self::TABLE)->eq('id', $targetId)->update(['protected' => (int) $protected]);
+        $table = fn () => $this->container['db']->table(self::TABLE);
+        $target = $protected ? $table()->eq('id', $targetId)->findOne() : null;
+        $targets = $target === null
+            ? $table()->eq('id', $targetId)
+            : $table()->eq('service_kind', $target['service_kind'])->eq('service_id', $target['service_id']);
+        $targets->update(['protected' => (int) $protected]);
     }
 
     public function forProject(int $projectId): array
     {
-        return $this->container['db']->table(self::TABLE)->eq('project_id', $projectId)->findAll();
+        return $this->container['db']->table(self::TABLE)->eq('project_id', $projectId)->asc('id')->findAll();
     }
 
     public function getForProject(int $projectId, int $targetId): ?array
@@ -114,9 +125,13 @@ final class TargetModel
             ->findOne();
     }
 
-    public function remove(int $targetId): void
+    public function remove(int $targetId, int $actorId): void
     {
-        $this->withLock($targetId, function () use ($targetId): void {
+        $this->withLock($targetId, function (?array $target) use ($targetId, $actorId): void {
+            // Only an administrator can unprotect, and removing the target would do the same.
+            if ((int) ($target['protected'] ?? 0) === 1 && !(new Access($this->container))->isAppAdmin($actorId)) {
+                throw new DomainException('protected_target');
+            }
             $db = $this->container['db'];
             if ($db->table('deploy_requests')
                 ->eq('target_id', $targetId)
@@ -128,9 +143,22 @@ final class TargetModel
         });
     }
 
-    public function withLock(int $targetId, Closure $operation): mixed
+    /**
+     * Runs the operation in a transaction that locks the target. An operation that needs the Dokploy key must name its
+     * Vault job ref: the key is read before the transaction opens, so check the caller's access first.
+     */
+    public function withLock(int $targetId, Closure $operation, ?string $keyJobRef = null): mixed
     {
         $pdo = $this->container['db']->getConnection();
+        if ($keyJobRef !== null && !$pdo->inTransaction()) {
+            $ref = $this->container['db']->table('deploy_connections')
+                ->join(self::TABLE, 'connection_id', 'id')
+                ->eq(self::TABLE.'.id', $targetId)
+                ->findOneColumn('deploy_connections.vault_ref');
+            if (is_string($ref)) {
+                return $this->container['deployHeldKeys']->hold($ref, $keyJobRef, fn (): mixed => $this->withLock($targetId, $operation));
+            }
+        }
         $ownsTransaction = !$pdo->inTransaction();
         if ($ownsTransaction) {
             $pdo->beginTransaction();

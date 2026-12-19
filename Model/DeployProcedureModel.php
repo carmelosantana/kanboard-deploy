@@ -38,7 +38,7 @@ final class DeployProcedureModel
 
     private const SUMMARY_FIELDS = [
         'id', 'task_id', 'target_id', 'action', 'status', 'requested_by', 'approved_by', 'remote_deployment_id',
-        'error_code', 'created_at', 'finished_at', 'env_keys',
+        'error_code', 'created_at', 'finished_at', 'env_keys', 'expires_at',
     ];
 
     private readonly Access $access;
@@ -63,7 +63,7 @@ final class DeployProcedureModel
         ], $this->container['deployTargets']->forProject($projectId));
     }
 
-    public function requests(mixed $projectId, mixed $taskId, mixed $status, mixed $limit): array
+    public function requests(mixed $projectId, mixed $taskId, mixed $status, mixed $limit, ?int $beforeId = null): array
     {
         $userId = $this->requireUser();
         if (($projectId === null) === ($taskId === null)
@@ -84,8 +84,19 @@ final class DeployProcedureModel
             $projectId = $this->positiveInt($projectId);
         }
         $this->requireRead($userId, $projectId);
-        if ($status !== null) {
+        // A lapsed request keeps its stored status until the follower runs. Filter by the status summary() reports.
+        $now = ($this->container['deployClock'])();
+        if ($status === 'expired') {
+            $query->in('status', ['expired', 'pending_approval'])
+                ->beginOr()->eq('status', 'expired')->lte('expires_at', $now)->closeOr();
+        } elseif ($status !== null) {
             $query->eq('status', $status);
+            if ($status === 'pending_approval') {
+                $query->beginOr()->isNull('expires_at')->gt('expires_at', $now)->closeOr();
+            }
+        }
+        if ($beforeId !== null) {
+            $query->lt('id', $beforeId);
         }
 
         $rows = $query->eq('project_id', $projectId)->desc('id')->limit($limit)->findAll();
@@ -99,7 +110,8 @@ final class DeployProcedureModel
         $requestId = $this->positiveInt($requestId);
         $request = $this->readRequest($userId, $requestId);
         if ($this->needsRefresh($request, ($this->container['deployClock'])())) {
-            $this->call(fn () => $this->refresh($requestId, (int) $request['target_id']));
+            $following = in_array($request['status'], ['queued', 'running'], true);
+            $this->call(fn () => $this->refresh($requestId, (int) $request['target_id'], $following));
             $request = $this->readRequest($userId, $requestId);
         }
 
@@ -117,7 +129,7 @@ final class DeployProcedureModel
             $log = $this->call(fn (): string => $this->refreshLog($userId, $requestId, (int) $request['target_id'], $tail));
         }
 
-        return Scrubber::tail($log, $tail);
+        return Scrubber::tail($log, $tail, Scrubber::MAX_BYTES);
     }
 
     public function envKeys(mixed $targetId): array
@@ -125,6 +137,11 @@ final class DeployProcedureModel
         $userId = $this->requireUser();
         $target = $this->target($this->positiveInt($targetId));
         $this->requireRead($userId, (int) $target['project_id']);
+        // The names belong to the environment form, which is for members.
+        $denial = $this->access->canCancel($userId, $target);
+        if ($denial !== null) {
+            $this->problem(self::NOT_PERMITTED, $denial);
+        }
 
         return $this->call(fn (): array => $this->backendRead(
             $this->readableConnection($target),
@@ -202,10 +219,16 @@ final class DeployProcedureModel
         }
 
         return in_array($request['status'], ['queued', 'running'], true)
-            || ($request['status'] === 'pending_approval' && $request['expires_at'] !== null && $request['expires_at'] <= $now);
+            || self::lapsed($request, $now);
     }
 
-    private function refresh(int $requestId, int $targetId): void
+    /** Whether a pending request is past its deadline but not yet marked expired. */
+    public static function lapsed(array $request, int $now): bool
+    {
+        return $request['status'] === 'pending_approval' && $request['expires_at'] !== null && $request['expires_at'] <= $now;
+    }
+
+    private function refresh(int $requestId, int $targetId, bool $following): void
     {
         $outcome = $this->container['deployTargets']->withLock($targetId, function (?array $target) use ($requestId): Closure|BackendException|null {
             $request = $this->container['deployRequests']->getById($requestId, forUpdate: true);
@@ -224,7 +247,7 @@ final class DeployProcedureModel
                 // Commit the attempt timestamp even when the backend is temporarily unavailable.
                 return $e;
             }
-        });
+        }, $following ? 'deploy:follow' : null);
         if ($outcome instanceof BackendException) {
             if ($outcome->reason() === 'target') {
                 $this->problem(self::NOT_PERMITTED, 'target');
@@ -302,7 +325,7 @@ final class DeployProcedureModel
                 ->execute([Scrubber::storedTail($log), $requestId]);
 
             return $log;
-        });
+        }, 'deploy:live');
         if ($outcome instanceof BackendException || $outcome instanceof ResponseException) {
             throw $outcome;
         }
@@ -323,7 +346,7 @@ final class DeployProcedureModel
 
     private function readRequest(int $userId, int $requestId, bool $withScrubValues = false): array
     {
-        $fields = [...self::SUMMARY_FIELDS, 'project_id', 'log_tail', 'refreshed_at', 'expires_at', 'started_at'];
+        $fields = [...self::SUMMARY_FIELDS, 'project_id', 'log_tail', 'refreshed_at', 'started_at'];
         if ($withScrubValues) {
             $fields[] = 'scrub_values';
         }
@@ -356,6 +379,14 @@ final class DeployProcedureModel
         }
         $keys = json_decode($request['env_keys'] ?? '[]', true, flags: JSON_THROW_ON_ERROR);
         $summary['env_keys'] = array_map(static fn (array $key): array => ['op' => $key['op']], $keys);
+        unset($summary['expires_at']);
+        if (self::lapsed($request, ($this->container['deployClock'])())) {
+            $summary['status'] = 'expired';
+        }
+        if ($summary['status'] === 'pending_approval') {
+            $expiresAt = $request['expires_at'] === null ? null : (int) $request['expires_at'];
+            $summary += (new TaskNotes($this->container))->approval($summary['id']) + ['expires_at' => $expiresAt];
+        }
 
         return $summary;
     }
@@ -375,7 +406,7 @@ final class DeployProcedureModel
 
     private function backendRead(array $connection, string $jobRef, Closure $operation): mixed
     {
-        $key = $this->container['deployKeySource']->key($connection['vault_ref'], $jobRef);
+        $key = $this->container['deployHeldKeys']->key($connection['vault_ref'], $jobRef);
         $backend = $this->container['deployBackends']->get($connection['backend'], $connection, $key);
 
         return $operation($backend, $key);

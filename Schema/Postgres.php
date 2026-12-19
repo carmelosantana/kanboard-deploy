@@ -91,6 +91,10 @@ function version_2($pdo): void
 
 function version_3($pdo): void
 {
+    if (has_column($pdo, 'deploy_requests', 'scrub_values')) {
+        return;
+    }
+
     $constraints = $pdo->query("SELECT DISTINCT tc.constraint_name
         FROM information_schema.table_constraints tc
         JOIN information_schema.key_column_usage kcu
@@ -105,4 +109,12 @@ function version_3($pdo): void
     foreach ($constraints as $name) {
         $pdo->exec('ALTER TABLE deploy_requests DROP CONSTRAINT "'.str_replace('"', '""', $name).'"');
     }
+}
+
+function has_column($pdo, string $table, string $column): bool
+{
+    $st = $pdo->prepare('SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?');
+    $st->execute([$table, $column]);
+
+    return $st->fetchColumn() !== false;
 }

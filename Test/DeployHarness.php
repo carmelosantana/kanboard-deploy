@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Deploy\Test;
 
 use Kanboard\Core\Security\Role;
+use Kanboard\Plugin\Deploy\Model\KeyUnavailable;
 use Kanboard\Plugin\Deploy\Plugin;
 use ReflectionObject;
 use function Kanboard\Plugin\Deploy\Schema\version_1;
@@ -25,9 +26,18 @@ trait DeployHarness
         version_3($container['db']->getConnection());
 
         $container['deployClock'] = $container->protect(static fn (): int => 1764000000);
-        $container['deployKeySource'] = new class {
+        $container['deployKeySource'] = new class ($container['db']->getConnection()) {
+            public function __construct(private readonly \PDO $pdo)
+            {
+            }
+
             public function key(string $ref, string $jobRef): string
             {
+                // Vault opens a transaction of its own for every read, and no database nests them.
+                if ($this->pdo->inTransaction()) {
+                    throw new KeyUnavailable('vault_error');
+                }
+
                 return 'test-key-0123456789abcdef';
             }
         };
